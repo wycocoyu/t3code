@@ -6,8 +6,11 @@ import { useAuth } from "@clerk/react";
 import { Link } from "@tanstack/react-router";
 import { TriangleAlertIcon, XIcon } from "lucide-react";
 import {
+  DEFAULT_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS,
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
+  MAX_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
+  MIN_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 
@@ -47,6 +50,7 @@ export function LabsSettingsPanel() {
       <SettingsSection id="beta" title={gt`Beta`}>
         <BoringSidebarRow />
         <ThreadGroupsRow />
+        <LiveThreadTitlesRow />
         <ThreadGroupTintRow />
         <BroadcastModeRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
@@ -137,6 +141,91 @@ function ThreadGroupsRow() {
           onCheckedChange={(checked) => updateSettings({ threadGroupsEnabled: Boolean(checked) })}
           aria-label={gt`Thread groups`}
         />
+      }
+    />
+  );
+}
+
+function LiveThreadTitlesRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("live-thread-titles")}
+      settingKeys={["liveThreadTitleRenamingEnabled"]}
+      description={gt`Rename a running thread once its replies have moved away from the title it was given. A thread you renamed yourself keeps that name.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["liveThreadTitleRenamingEnabled"]}
+          checked={settings.liveThreadTitleRenamingEnabled}
+          onCheckedChange={(checked) =>
+            updateSettings({ liveThreadTitleRenamingEnabled: Boolean(checked) })
+          }
+          aria-label={gt`Rename running threads`}
+        />
+      }
+    >
+      {settings.liveThreadTitleRenamingEnabled ? (
+        <div className="mt-2 mb-2 border-l-2 border-border/60 ps-3">
+          <LiveThreadTitleWindowRow />
+        </div>
+      ) : null}
+    </SettingsRow>
+  );
+}
+
+function LiveThreadTitleWindowRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["liveThreadTitleRenamingDebounceSeconds"]);
+  const gt = useGT();
+  const seconds = settings.liveThreadTitleRenamingDebounceSeconds;
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("live-thread-title-window")}
+      settingKeys={["liveThreadTitleRenamingDebounceSeconds"]}
+      description={gt`Seconds a running thread must go without a new reply before its title is regenerated.`}
+      resetAction={
+        mixed || seconds !== DEFAULT_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset the rename window to default`}
+            onClick={() =>
+              updateSettings({
+                liveThreadTitleRenamingDebounceSeconds:
+                  DEFAULT_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <div className="w-24">
+          <NumberField
+            value={mixed ? null : seconds}
+            min={MIN_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS}
+            max={MAX_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS}
+            format={NO_GROUPING}
+            size="sm"
+            onValueCommitted={(value) => {
+              if (value === null || !Number.isInteger(value) || (!mixed && value === seconds))
+                return;
+              updateSettings({ liveThreadTitleRenamingDebounceSeconds: value });
+            }}
+          >
+            <NumberFieldGroup>
+              <NumberFieldInput
+                aria-label={gt`Rename window in seconds`}
+                placeholder={mixed ? gt`Mixed` : undefined}
+                onKeyDown={commitNumberFieldOnEnter}
+              />
+            </NumberFieldGroup>
+          </NumberField>
+        </div>
       }
     />
   );

@@ -5,6 +5,7 @@ import {
   type ChatAttachment,
   EventId,
   MessageId,
+  OrchestrationV2Run,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -18,6 +19,8 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -25,8 +28,10 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
+import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import * as LiveThreadTitles from "./LiveThreadTitles.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import {
@@ -42,6 +47,10 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 
 const projectId = ProjectId.make("project:title-regeneration");
+const liveRenamingSettings = {
+  liveThreadTitleRenamingEnabled: true,
+  liveThreadTitleRenamingDebounceSeconds: 15,
+} as const;
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
   model: "gpt-5.1-codex",
@@ -58,6 +67,7 @@ const adapter = {
 function makeHarness(
   options: {
     readonly generateTitle?: TextGeneration.TextGeneration["Service"]["generateThreadTitle"];
+    readonly settings?: ProviderReplayHarness.ProviderReplayLayerOptions["settings"];
   } = {},
 ) {
   const layerDatabase = SqlitePersistence.layerMemory;
@@ -71,6 +81,7 @@ function makeHarness(
       databaseLayer: layerDatabase,
       runEffectWorker: false,
       textGeneration: { generateThreadTitle },
+      ...(options.settings === undefined ? {} : { settings: options.settings }),
     },
   );
   const createdAt = "2026-06-20T00:00:00.000Z";
@@ -165,8 +176,8 @@ function recordRun(input: {
   readonly runId: RunId;
   readonly ordinal: number;
   readonly user: string;
-  readonly assistant: string;
-  readonly status?: "completed" | "rolled_back";
+  readonly assistant?: string;
+  readonly status?: "completed" | "rolled_back" | "running";
 }) {
   return Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
@@ -194,7 +205,7 @@ function recordRun(input: {
             providerThreadId,
             userMessageId: MessageId.make(`${input.runId}:user`),
             status: input.status ?? "completed",
-            completedAt: now,
+            ...(input.status === "running" ? {} : { completedAt: now }),
           }),
         ),
         providerThreadUpdatedEvent(
@@ -206,9 +217,114 @@ function recordRun(input: {
           }),
         ),
         message("user", input.user),
-        message("assistant", input.assistant),
+        ...(input.assistant === undefined ? [] : [message("assistant", input.assistant)]),
       ],
     });
+  });
+}
+
+/** Settles one assistant reply on a run mid-flight, which is what a live rename waits for. */
+function settleAssistantMessage(input: {
+  readonly event: string;
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly messageId: MessageId;
+  readonly text: string;
+  readonly at?: DateTime.Utc;
+}) {
+  return Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = input.at ?? (yield* DateTime.now);
+    const stored = yield* eventSink.write({
+      events: [
+        messageUpdatedEvent(
+          input.event,
+          makeMessage(input.threadId, input.messageId, now, {
+            runId: input.runId,
+            text: input.text,
+          }),
+        ),
+      ],
+    });
+    const sequence = stored[0]?.sequence;
+    if (sequence === undefined)
+      return yield* Effect.die(new Error(`Message ${input.event} was not stored.`));
+    return sequence;
+  });
+}
+
+/** Ends a run with the reply that ended it, as a finishing provider turn writes the two together. */
+function endRun(input: {
+  readonly event: string;
+  readonly run: OrchestrationV2Run;
+  readonly reply?: string;
+}) {
+  return Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const stored = yield* eventSink.write({
+      events: [
+        runEvent(
+          input.event,
+          "run.updated",
+          { ...input.run, status: "completed", completedAt: now },
+          now,
+        ),
+        ...(input.reply === undefined
+          ? []
+          : [
+              messageUpdatedEvent(
+                `${input.event}:reply`,
+                makeMessage(input.run.threadId, MessageId.make(`${input.event}:reply`), now, {
+                  runId: input.run.id,
+                  text: input.reply,
+                }),
+              ),
+            ]),
+      ],
+    });
+    const sequence = stored[0]?.sequence;
+    if (sequence === undefined)
+      return yield* Effect.die(new Error(`Run end ${input.event} was not stored.`));
+    return sequence;
+  });
+}
+
+/**
+ * A live rename arms on its own fiber, so wait for the marker it writes instead of reading the
+ * projection at a moment that fiber may not have reached.
+ */
+function awaitLiveTitleRenaming(threadId: ThreadId, afterSequence: number) {
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const waiting = yield* orchestrator
+      .streamStoredEventsFrom({
+        threadId,
+        afterSequence,
+        eventType: "thread.metadata-updated",
+      })
+      .pipe(
+        Stream.filter(
+          (stored) =>
+            stored.event.type === "thread.metadata-updated" &&
+            stored.event.payload.titleRegeneration != null,
+        ),
+        Stream.runHead,
+        Effect.map((head) => {
+          const stored = Option.getOrUndefined(head);
+          return stored?.event.type === "thread.metadata-updated"
+            ? stored.event.payload.titleRegeneration
+            : undefined;
+        }),
+        // A window that has closed without arming is the answer: nothing further will arm it.
+        Effect.timeoutOption("18 seconds"),
+        Effect.map(Option.getOrUndefined),
+        Effect.forkChild,
+      );
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+    yield* TestClock.adjust("20 seconds");
+    return yield* Fiber.join(waiting);
   });
 }
 
@@ -611,6 +727,291 @@ describe("ThreadTitleRegenerationService", () => {
         yield* Fiber.interrupt(fiber);
 
         assert.isNotOk(projection.thread.titleRegeneration);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("regenerates a running thread's title once its output goes quiet", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        settings: liveRenamingSettings,
+        generateTitle: () => Effect.succeed({ title: "Drifted title" }),
+      });
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "command:title:live:create",
+          thread: "thread:title:live",
+        });
+        const runId = RunId.make("run:title:live");
+        yield* recordRun({
+          threadId,
+          runId,
+          ordinal: 1,
+          user: "Investigate the flaky login test",
+          status: "running",
+        });
+        const settled = yield* settleAssistantMessage({
+          event: "title:live:output",
+          threadId,
+          runId,
+          messageId: MessageId.make("message:title:live:1"),
+          text: "The flakiness is the session store, not the login form.",
+        });
+
+        const armed = yield* awaitLiveTitleRenaming(threadId, settled);
+        if (armed == null) return yield* Effect.die(new Error("No live rename armed."));
+        // The rename names the reply it followed, so one lull cannot arm two of them.
+        assert.equal(
+          armed.requestId,
+          CommandId.make(`command:live-thread-title:${threadId}:${settled}`),
+        );
+        assert.deepEqual(
+          (yield* outbox.listByCommandId(armed.requestId)).map((effect) => effect.request),
+          [{ type: "thread-title.generate", kind: { type: "regenerate" } }],
+        );
+
+        yield* service.execute({
+          threadId,
+          requestId: armed.requestId,
+          kind: { type: "regenerate" },
+        });
+        const call = harness.generateThreadTitle.mock.calls[0]?.[0];
+        assert.equal(call?.previousTitle, "Seed title");
+        assert.include(call?.message, "The flakiness is the session store");
+        const renamed = yield* threads.getThreadProjection(threadId);
+        assert.equal(renamed.thread.title, "Drifted title");
+        assert.isNotOk(renamed.thread.titleRenamed);
+        assert.isNotOk(renamed.thread.titleRegeneration);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("restarts the window on newer output instead of renaming on a timer", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({ settings: liveRenamingSettings });
+      yield* Effect.gen(function* () {
+        const threadId = yield* createThread({
+          command: "command:title:live-debounce:create",
+          thread: "thread:title:live-debounce",
+        });
+        const runId = RunId.make("run:title:live-debounce");
+        yield* recordRun({
+          threadId,
+          runId,
+          ordinal: 1,
+          user: "Investigate the flaky login test",
+          status: "running",
+        });
+        const first = yield* settleAssistantMessage({
+          event: "title:live-debounce:output:first",
+          threadId,
+          runId,
+          messageId: MessageId.make("message:title:live-debounce:1"),
+          text: "Reading the failing test.",
+        });
+        // Still inside the first window, so this reply replaces it instead of queueing another.
+        yield* TestClock.adjust("12 seconds");
+        const second = yield* settleAssistantMessage({
+          event: "title:live-debounce:output:second",
+          threadId,
+          runId,
+          messageId: MessageId.make("message:title:live-debounce:2"),
+          text: "Reading the session store too.",
+        });
+
+        const armed = yield* awaitLiveTitleRenaming(threadId, first);
+        if (armed == null) return yield* Effect.die(new Error("No live rename armed."));
+        assert.equal(
+          armed.requestId,
+          CommandId.make(`command:live-thread-title:${threadId}:${second}`),
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("regenerates nothing while the setting stays off", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness();
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const threadId = yield* createThread({
+          command: "command:title:live-off:create",
+          thread: "thread:title:live-off",
+        });
+        const runId = RunId.make("run:title:live-off");
+        yield* recordRun({
+          threadId,
+          runId,
+          ordinal: 1,
+          user: "Investigate the flaky login test",
+          status: "running",
+        });
+        yield* settleAssistantMessage({
+          event: "title:live-off:output",
+          threadId,
+          runId,
+          messageId: MessageId.make("message:title:live-off:1"),
+          text: "The flakiness is the session store.",
+        });
+        yield* TestClock.adjust("10 minutes");
+
+        const { thread } = yield* threads.getThreadRecords(threadId, []);
+        assert.isNotOk(thread.titleRegeneration);
+        assert.equal(harness.generateThreadTitle.mock.calls.length, 0);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("renames the thread a run ended while drifting away from", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        settings: liveRenamingSettings,
+        generateTitle: () => Effect.succeed({ title: "Postgres sessions" }),
+      });
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "command:title:live-end:create",
+          thread: "thread:title:live-end",
+        });
+        const runId = RunId.make("run:title:live-end");
+        yield* recordRun({
+          threadId,
+          runId,
+          ordinal: 1,
+          user: "Investigate the flaky login test",
+          status: "running",
+        });
+        const run = (yield* threads.getThreadRecords(threadId, ["runs"])).runs.find(
+          (candidate) => candidate.id === runId,
+        );
+        if (run === undefined) return yield* Effect.die(new Error("Live run missing."));
+        // A turn's last reply and its completion land together, so only the completion is left to ask.
+        const ended = yield* endRun({
+          event: "title:live-end:completed",
+          run,
+          reply: "Sessions now persist in the Postgres table.",
+        });
+
+        const armed = yield* awaitLiveTitleRenaming(threadId, ended);
+        if (armed == null) return yield* Effect.die(new Error("Run end armed no rename."));
+        assert.equal(
+          armed.requestId,
+          CommandId.make(`command:live-thread-title:${threadId}:${ended}`),
+        );
+
+        yield* service.execute({
+          threadId,
+          requestId: armed.requestId,
+          kind: { type: "regenerate" },
+        });
+        const call = harness.generateThreadTitle.mock.calls[0]?.[0];
+        assert.include(call?.message, "Sessions now persist in the Postgres table");
+        const renamed = yield* threads.getThreadProjection(threadId);
+        assert.equal(renamed.thread.title, "Postgres sessions");
+
+        // The completion is not asked twice, however often its run is reported again.
+        const again = yield* endRun({ event: "title:live-end:completed:again", run });
+        assert.isUndefined(yield* awaitLiveTitleRenaming(threadId, again));
+        const { thread } = yield* threads.getThreadRecords(threadId, []);
+        assert.isNotOk(thread.titleRegeneration);
+        assert.equal(harness.generateThreadTitle.mock.calls.length, 1);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("keeps a live rename away from threads and output it must not touch", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({ settings: liveRenamingSettings });
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const threadId = yield* createThread({
+          command: "command:title:live-guard:create",
+          thread: "thread:title:live-guard",
+        });
+        const runId = RunId.make("run:title:live-guard");
+        yield* recordRun({
+          threadId,
+          runId,
+          ordinal: 1,
+          user: "Investigate the flaky login test",
+          status: "running",
+        });
+        const { thread, runs } = yield* threads.getThreadRecords(threadId, ["runs"]);
+        const run = runs.find((candidate) => candidate.id === runId);
+        if (run === undefined) return yield* Effect.die(new Error("Guard run missing."));
+        const outputAtMs = 20_000;
+        const due = (
+          trigger: "output" | "run_end",
+          overrides: Partial<typeof thread> = {},
+          candidate: OrchestrationV2Run | undefined = run,
+        ) =>
+          LiveThreadTitles.liveThreadTitleRenamingDue({
+            enabled: true,
+            thread: { ...thread, ...overrides },
+            run: candidate,
+            trigger,
+            outputAtMs,
+          });
+        const requestId = CommandId.make("command:title:live-guard:prior");
+        // The leaf keeps its own copy so the orchestrator can ask it without importing the service.
+        assert.sameMembers(
+          [...LiveThreadTitles.WORKING_RUN_STATUSES],
+          [...ThreadManagement.ACTIVE_RUN_STATUSES],
+        );
+
+        assert.isTrue(due("output"));
+        assert.isTrue(due("run_end", {}, { ...run, status: "completed" }));
+        assert.isFalse(
+          LiveThreadTitles.liveThreadTitleRenamingDue({
+            enabled: false,
+            thread,
+            run,
+            trigger: "output",
+            outputAtMs,
+          }),
+        );
+        // A title the user typed stays theirs, however far the run drifts from it.
+        assert.isFalse(due("output", { titleRenamed: true }));
+        // One rename runs at a time.
+        assert.isFalse(
+          due("output", { titleRegeneration: { requestId, startedAt: DateTime.makeUnsafe(0) } }),
+        );
+        // A reply the last rename already read is not newer for being written down again.
+        assert.isFalse(
+          due("output", {
+            lastTitleRegeneration: {
+              status: "renamed",
+              requestId,
+              completedAt: DateTime.makeUnsafe(outputAtMs),
+            },
+          }),
+        );
+        // A run that stopped working is titled by its completion, not by a late reply update.
+        assert.isFalse(due("output", {}, { ...run, status: "completed" }));
+        assert.isFalse(due("run_end", {}, { ...run, status: "rolled_back" }));
+        // A session that died mid-run settles the run failed, so nothing asks to rename it.
+        assert.isFalse(due("run_end", {}, { ...run, status: "failed" }));
+        assert.isFalse(due("run_end", {}, { ...run, status: "interrupted" }));
+        assert.isFalse(
+          LiveThreadTitles.liveThreadTitleRenamingDue({
+            enabled: true,
+            thread,
+            run: undefined,
+            trigger: "output",
+            outputAtMs,
+          }),
+        );
+        // Work no thread list shows has no title worth a model call.
+        assert.isFalse(
+          due("output", { lineage: { ...thread.lineage, relationshipToParent: "subagent" } }),
+        );
+        assert.isFalse(due("output", { lineage: { ...thread.lineage, sideChat: true } }));
+        assert.isFalse(due("output", { lineage: { ...thread.lineage, workflowStep: true } }));
       }).pipe(Effect.provide(harness.layer));
     }),
   );
