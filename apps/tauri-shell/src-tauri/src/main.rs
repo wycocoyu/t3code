@@ -19,27 +19,71 @@ fn spawn_reporter(port: u16, path: PathBuf, app: tauri::AppHandle) {
     let Ok(listener) = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)) else {
         return;
     };
+    let settings_path = path.with_file_name("shell-client-settings.json");
     std::thread::spawn(move || {
         let mut last = String::new();
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             use std::io::Read;
-            let mut buffer = [0u8; 4096];
-            let read = stream.read(&mut buffer).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buffer[..read]).to_string();
-            let line = request.lines().next().unwrap_or_default().to_string();
-            let _ = stream.write_all(
-                b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
-            );
-            let _ = stream.flush();
-            if line.contains("/reveal") {
+            let mut buffer = [0u8; 8192];
+            let mut received = Vec::new();
+            match stream.read(&mut buffer) {
+                Ok(0) => continue,
+                Ok(n) => received.extend_from_slice(&buffer[..n]),
+                Err(_) => continue,
+            }
+            let head = String::from_utf8_lossy(&received).to_string();
+            let request_line = head.lines().next().unwrap_or_default().to_string();
+            let wants_body = request_line.starts_with("POST ");
+            if wants_body {
+                if let Some(length) = content_length(&head) {
+                    while body_of(&received).map(|b| b.len() < length).unwrap_or(true) {
+                        match stream.read(&mut buffer) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => received.extend_from_slice(&buffer[..n]),
+                        }
+                    }
+                }
+            }
+            let head = String::from_utf8_lossy(&received).to_string();
+            let request_line = head.lines().next().unwrap_or_default().to_string();
+            if request_line.starts_with("OPTIONS ") {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: content-type\r\n{CORS}\r\n\r\n"
+                );
+                let _ = stream.flush();
+                continue;
+            }
+            if request_line.contains("/reveal") {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.unminimize();
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
             }
-            if let Some(query) = line.split("/boot?").nth(1) {
+            if request_line.starts_with("GET /settings") {
+                let body = std::fs::read_to_string(&settings_path)
+                    .unwrap_or_else(|_| SEED_SETTINGS.to_string());
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{CORS}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+                continue;
+            }
+            if request_line.starts_with("POST /settings") {
+                if let Some(body) = body_of(&received).filter(|b| is_json_object(b)) {
+                    let _ = std::fs::write(&settings_path, body);
+                }
+                let _ = write!(stream, "HTTP/1.1 204 No Content\r\n{CORS}\r\n");
+                let _ = stream.flush();
+                continue;
+            }
+            let _ = write!(stream, "HTTP/1.1 204 No Content\r\n{CORS}\r\n");
+            let _ = stream.flush();
+            if let Some(query) = request_line.split("/boot?").nth(1) {
                 // The cache-buster changes every ping; only a real state change is worth a line.
                 let stable = query.split("&r=").next().unwrap_or(query).to_string();
                 if stable == last {
@@ -47,11 +91,37 @@ fn spawn_reporter(port: u16, path: PathBuf, app: tauri::AppHandle) {
                 }
                 last = stable;
                 if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-                    let _ = writeln!(file, "{line}");
+                    let _ = writeln!(file, "{request_line}");
                 }
             }
         }
     });
+}
+
+/// Local-first defaults for a personal build: Chinese UI, and the first-run wizard skipped.
+const SEED_SETTINGS: &str = r#"{"language":"zh","onboardingCompletedAt":"2020-01-01T00:00:00.000Z","githubStarPromptDismissed":true}"#;
+
+const CORS: &str = "Access-Control-Allow-Origin: *";
+
+fn content_length(head: &str) -> Option<usize> {
+    head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            value.trim().parse::<usize>().ok()
+        } else {
+            None
+        }
+    })
+}
+
+fn body_of(raw: &[u8]) -> Option<&[u8]> {
+    raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| &raw[i + 4..])
+}
+
+fn is_json_object(body: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(body);
+    let trimmed = text.trim_start();
+    trimmed.starts_with('{') && trimmed.ends_with('}') && trimmed.len() > 2
 }
 
 struct Backend {
@@ -180,18 +250,6 @@ fn bridge_script(http_base: &str, token: &str, report_port: u16, probe: bool) ->
     return g + i || "N";
   }};
 
-  // Only plugin commands (granted by capability) may reach the host from this origin. Probe one
-  // that fails on its own validation so nothing opens: an ACL refusal and a scope rejection are
-  // different answers, and the shell needs to know which one it is.
-  let pluginProbe = "-";
-  try {{
-    await invokeCmd("plugin:opener|open_url", {{ url: "t3shellprobe://x", with: null }});
-    pluginProbe = "OPENED";
-  }} catch (e) {{
-    const m = String((e && e.message) || e);
-    pluginProbe = /not allowed by ACL/i.test(m) ? "ACL" : "SCOPE";
-  }}
-
   // Standalone regression probe: any uncaught error in the page is a contract gap the host cannot
   // see otherwise (the original crash surfaced exactly this way, as a missing bridge member).
   const errors = [];
@@ -211,6 +269,7 @@ fn bridge_script(http_base: &str, token: &str, report_port: u16, probe: bool) ->
   // synthesising input, and the error listener above catches any member a view is missing.
   const routes = ["#/", "#/settings/providers", "#/settings/labs", "#/settings/appearance", "#/settings/threads", "#/"];
   let routeIndex = -1;
+  let pluginProbe = "-";
   const walk = async () => {{
     if (!PROBE) return;
     for (let i = 0; i < routes.length; i++) {{
@@ -220,6 +279,15 @@ fn bridge_script(http_base: &str, token: &str, report_port: u16, probe: bool) ->
       await report();
     }}
     routeIndex = -1;
+    // The command palette builds its items eagerly, including the port-forward submenu that reads
+    // preview.listPortForwards(); it is where a wrong bridge shape first showed up as a crash.
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", {{ key: "k", metaKey: true, bubbles: true }}),
+    );
+    await new Promise((r) => setTimeout(r, 2500));
+    routeIndex = 99;
+    await report();
+    window.dispatchEvent(new KeyboardEvent("keydown", {{ key: "Escape", bubbles: true }}));
   }};
   const win = () => {{
     const w = window.__TAURI__ && window.__TAURI__.window;
@@ -301,8 +369,25 @@ fn bridge_script(http_base: &str, token: &str, report_port: u16, probe: bool) ->
     onNotificationBadgeClear: noopUnsub,
 
     // client settings and connections
-    getClientSettings: async () => null,
-    setClientSettings: async () => {{}},
+    getClientSettings: async () => {{
+      try {{
+        const res = await fetch("http://127.0.0.1:" + REPORT_PORT + "/settings");
+        return res.ok ? await res.json() : null;
+      }} catch (e) {{
+        return null;
+      }}
+    }},
+    setClientSettings: async (settings) => {{
+      try {{
+        await fetch("http://127.0.0.1:" + REPORT_PORT + "/settings", {{
+          method: "POST",
+          headers: {{ "content-type": "text/plain" }},
+          body: JSON.stringify(settings),
+        }});
+      }} catch (e) {{
+        // A failed write must not break the UI; the in-memory snapshot still applies.
+      }}
+    }},
     getConnectionCatalog: async () => null,
     setConnectionCatalog: async () => false,
     discoverSshHosts: async () => [],
@@ -404,25 +489,28 @@ fn bridge_script(http_base: &str, token: &str, report_port: u16, probe: bool) ->
     onSnapShotEvent: noopUnsub,
     restartAudioService: async () => false,
 
-    cliCommand: {{
-      getState: async () => ({{ installed: false, onPath: false, version: null }}),
-      install: async () => ({{ installed: false, onPath: false, version: null }}),
-      uninstall: async () => ({{ installed: false, onPath: false, version: null }}),
-      addToPath: async () => ({{ installed: false, onPath: false, version: null }}),
-    }},
-    webLinks: {{
-      setReady: async () => {{}},
-      onOpen: noopUnsub,
-    }},
-    appActivation: {{
-      setReady: async () => {{}},
-      complete: async () => {{}},
-      onRequest: noopUnsub,
-    }},
-    preview: new Proxy({{}}, {{
-      get: () => async () => null,
-    }}),
+    // Deliberately absent (feature-detected by the app, and a guessed shape is worse than none):
+    // preview, cliCommand, webLinks, appActivation. See check-bridge.mjs for the evidence.
   }};
+
+  // Nothing above the assignment may await: apps/web/src/env.ts reads window.desktopBridge while
+  // its modules load, and a later assignment silently downgrades the app to browser behaviour
+  // (localStorage settings, English, the first-run wizard).
+  try {{
+    await invokeCmd("plugin:opener|open_url", {{ url: "t3shellprobe://x", with: null }});
+    pluginProbe = "OPENED";
+  }} catch (e) {{
+    const m = String((e && e.message) || e);
+    pluginProbe = /not allowed by ACL/i.test(m) ? "ACL" : "SCOPE";
+  }}
+  let settingsProbe = "-";
+  try {{
+    const res = await fetch("http://127.0.0.1:" + REPORT_PORT + "/settings");
+    const raw = await res.text();
+    settingsProbe = res.status + "|" + raw.slice(0, 60);
+  }} catch (e) {{
+    settingsProbe = "ERR:" + String((e && e.message) || e).slice(0, 40);
+  }}
 
   // Boot watchdog: the shell has no screen-recording grant, so the page reports itself through two
   // channels. The file is exact; the window title is readable by the host unconditionally, so it is
@@ -444,16 +532,18 @@ fn bridge_script(http_base: &str, token: &str, report_port: u16, probe: bool) ->
     const ping = new Image();
     ping.src =
       "http://127.0.0.1:" + REPORT_PORT + "/boot?s=" + state +
-      "&g=" + globals() + "&p=" + pluginProbe +
-      "&h=" + encodeURIComponent(routeIndex < 0 ? location.hash || "/" : routes[routeIndex]) +
+      "&g=" + globals() + "&p=" + pluginProbe + "&q=" + encodeURIComponent(settingsProbe) +
+      "&h=" + encodeURIComponent(routeIndex === 99 ? "palette" : routeIndex < 0 ? location.hash || "/" : routes[routeIndex]) +
       "&x=" + encodeURIComponent(errors.join(" ~ ").slice(0, 300)) +
       "&t=" + encodeURIComponent(seen) + "&r=" + Math.random();
   }};
   await report();
   setTimeout(walk, 4000);
-  // Probe mode asserts often so no route is missed; normal runs sample the boot curve only.
-  const ping = setInterval(report, PROBE ? 150 : 2000);
-  setTimeout(() => clearInterval(ping), PROBE ? 45000 : 30000);
+  // Probe mode asserts often so no route is missed. Normal runs keep watching for a long time at a
+  // low rate: a crash can surface well after boot (that is how the preview stub went unnoticed),
+  // and the reporter deduplicates, so an unchanged state costs nothing.
+  const ping = setInterval(report, PROBE ? 150 : 1000);
+  setTimeout(() => clearInterval(ping), PROBE ? 45000 : 600000);
 }})();"##
     )
 }

@@ -101,9 +101,12 @@ Tauri v2 对**远程 origin** 只开放插件命令，自定义命令一律 `Com
 
 ### 启动自检
 
-壳拿不到屏幕录制权限，WKWebView 也不向宿主暴露网页内容，取证只能靠页面自报。
+壳拿不到屏幕录制权限，WKWebView 也不向宿主暴露网页内容，取证只能靠页面自报：
+页面向 loopback 端口发 `Image()` 请求，上报当前路由、启动状态与未捕获 JS 错误（去重后写入
+`t3-home/shell-boot.log`）。
+
 默认只采样启动曲线；置 `T3_SHELL_PROBE=1` 直接启动二进制，会额外走一遍
-`#/ → settings/{providers,labs,appearance,threads} → #/` 并高频上报：
+`#/ → settings/{providers,labs,appearance,threads} → #/` 并自动开一次命令面板：
 
 ```sh
 T3_SHELL_PROBE=1 "/Applications/T3 Code.app/Contents/MacOS/t3-shell"
@@ -117,10 +120,26 @@ T3_SHELL_PROBE=1 "/Applications/T3 Code.app/Contents/MacOS/t3-shell"
 以及与 `bridge-contract.json` 比对成员完整性（该清单由 `packages/contracts/src/ipc.ts` 的
 `DesktopBridge` 生成，86 个必填成员）。
 
-它实际拦住过两个坑：注入脚本曾有语法错误（编译不报错，只在运行时静默失效）；
-路由字符串 `"#/settings/..."` 里的 `"#` 会提前终止 `r#"..."#` 原始字面量，必须用 `r##"..."##`。
+它实际拦住过三个坑：注入脚本曾有语法错误（编译不报错，只在运行时静默失效）；
+路由字符串 `"#/settings/..."` 里的 `"#` 会提前终止 `r#"..."#` 原始字面量，必须用 `r##"..."##`；
+以及赋值前不得出现顶层 `await`——否则 `env.ts` 的 `isElectron` 读到 `undefined`，
+应会被静默降级成浏览器行为（localStorage 设置、英文、重新弹首次向导）。
 
-## 八、当前边界
+## 八、本机默认值
+
+壳自己实现 `getClientSettings` / `setClientSettings`（存于 `t3-home/shell-client-settings.json`），
+首次启动下发以下种子值，之后以用户改过的为准：
+
+| 字段 | 值 | 作用 |
+| :--- | :--- | :--- |
+| `language` | `zh` | 界面默认中文（上游默认 `en`，且不跟随系统） |
+| `onboardingCompletedAt` | `2020-01-01T00:00:00.000Z` | 跳过首次运行的 `Start` 向导 |
+| `githubStarPromptDismissed` | `true` | 不再弹加星提示 |
+
+前端会把返回值 `{...DEFAULT_CLIENT_SETTINGS, ...persisted}` 合并（`apps/web/src/hooks/useSettings.ts:145`），
+所以只给这三个字段是安全的，其余走 schema 默认值。
+
+## 九、当前边界
 
 - 仅 macOS arm64 实测；`bundle.target` 只开了 `app`
 - 单实例已验证：运行中重复 `open` 不会多起后端，只会把已有窗口带到前台
@@ -129,7 +148,7 @@ T3_SHELL_PROBE=1 "/Applications/T3 Code.app/Contents/MacOS/t3-shell"
 - `receiveProviderAuthCallback` / `cancelProviderAuthCallback` 故意不实现：壳未注册自定义 URL scheme，
   缺这两个成员会让前端回退到浏览器式登录（外部打开 + 粘贴 code）
 
-## 七、两个必须知道的坑
+## 十、两个必须知道的坑
 
 **壳必须等后端就绪再开窗。** 全新数据目录首启要跑迁移，而后端只在迁移完成后才 `Listening`；
 webview 过早导航会拿到 connection refused，且 **不会自行重试**，表现为窗口永远空白。
