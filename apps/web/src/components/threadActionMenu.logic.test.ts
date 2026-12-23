@@ -106,12 +106,53 @@ describe("buildSidebarThreadMenuItems", () => {
       "pin",
       "rename",
       "regenerate-title",
-      "organize",
       "group",
       "move-workspace",
       "continue-elsewhere",
       "archive",
       "delete",
     ]);
+  });
+
+  it("lists the group action at the top level instead of only under Organize", () => {
+    const items = buildSidebarThreadMenuItems({
+      ...baseState,
+      grouped: false,
+      canMoveWorkspace: true,
+      canTurnIntoProject: true,
+      confirmsDelete: false,
+    });
+    expect(items.filter((item) => item.id === "group").map((item) => item.label)).toEqual([
+      "Add to group…",
+    ]);
+    expect(items.find((item) => item.id === "organize")?.children?.map((item) => item.id)).toEqual([
+      "move-workspace",
+      "turn-into-project",
+    ]);
+  });
+
+  it("lists moving and leaving the group at the top level for a grouped thread", () => {
+    const items = buildSidebarThreadMenuItems({
+      ...baseState,
+      grouped: true,
+      canMoveWorkspace: true,
+      confirmsDelete: false,
+    });
+    const groupActions = items.filter((item) => item.id === "group" || item.id === "ungroup");
+    expect(groupActions.map((item) => [item.id, item.label])).toEqual([
+      ["group", "Move to group…"],
+      ["ungroup", "Remove from group"],
+    ]);
+  });
+
+  it("leaves group actions out while thread groups are off", () => {
+    const items = buildSidebarThreadMenuItems({
+      ...baseState,
+      canMoveWorkspace: true,
+      confirmsDelete: false,
+    });
+    expect(items.some((item) => item.id === "group" || item.id === "ungroup")).toBe(false);
+    expect(items.some((item) => item.id === "organize")).toBe(false);
+    expect(items.map((item) => item.id)).toContain("move-workspace");
   });
 });
