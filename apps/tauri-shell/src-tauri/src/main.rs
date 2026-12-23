@@ -114,31 +114,217 @@ fn bridge_script(http_base: &str, token: &str) -> String {
     throw new Error("backend did not accept the desktop seed");
   }};
   const noopUnsub = () => () => {{}};
+  const invokeCmd = async (cmd, args) => {{
+    const core = window.__TAURI__ && window.__TAURI__.core;
+    if (!core || typeof core.invoke !== "function") throw new Error("tauri ipc unavailable");
+    return await core.invoke(cmd, args);
+  }};
+  const win = () => {{
+    const w = window.__TAURI__ && window.__TAURI__.window;
+    return w && w.getCurrent ? w.getCurrent() : null;
+  }};
   window.desktopBridge = {{
+    // identity
     getClientPlatform: () => "macos",
     getAppBranding: () => null,
     getSystemLocale: () => navigator.language || "en-US",
     getPreferredSystemLanguages: () => navigator.languages || ["en-US"],
     getRelayTelemetryEnabled: () => false,
-    getPathForFile: (file) => (file && (file.path || file.name)) || "",
+    connectConfig: null,
+    isCustomFrontend: () => false,
+    restoreBundledFrontend: async () => {{}},
+    chooseCustomFrontend: async () => {{}},
+
+    // local environment (the real work)
     getLocalEnvironmentEnabled: () => true,
     setLocalEnvironmentEnabled: async () => {{}},
     getLocalEnvironmentBootstraps: () => [BOOTSTRAP],
     getLocalEnvironmentBearerToken: () => exchange(),
     getHostEnvironmentId: async () => "primary",
+
+    // files
+    getPathForFile: (file) => (file && (file.path || file.name)) || "",
+    pickFolder: async (options) => {{
+      try {{
+        return await invokeCmd("plugin:dialog|open", {{
+          directory: true,
+          multiple: false,
+          defaultPath: (options && options.initialPath) || undefined,
+        }});
+      }} catch (e) {{
+        return null;
+      }}
+    }},
+    pickProjectFavicon: async () => null,
+    pickThemeFiles: async () => null,
+    setTheme: async () => {{}},
+    startFileDrag: async () => false,
+    toLocalBackendPath: async (_backendId, path) => path,
+    readMedia: async () => null,
+    writeClipboardPng: async () => {{}},
+
+    // shell
+    openExternal: async (url) => {{
+      try {{
+        await invokeCmd("plugin:opener|open_url", {{ url }});
+        return true;
+      }} catch (e) {{
+        return false;
+      }}
+    }},
+    openSystemSettings: async () => false,
+    checkSystemPermission: async () => false,
+    probeRemoteEditors: async () => [],
+    pasteAsText: async () => {{}},
+    showContextMenu: async () => null,
+    onMenuAction: noopUnsub,
+    onQuitShortcut: noopUnsub,
+
+    // windows
+    revealWindow: async () => {{
+      const w = win();
+      if (!w) return;
+      try {{
+        await w.unminimize();
+        await w.setFocus();
+      }} catch (e) {{
+        // A window that refuses focus is not worth failing the caller over.
+      }}
+    }},
+    allowThreadPopout: async () => {{}},
+    revealThreadPopout: async () => {{}},
+    getWindowZoomFactor: () => 1,
+    getWindowFullscreenState: () => false,
+    onWindowFullscreenStateChange: noopUnsub,
+    onWindowHiddenStateChange: noopUnsub,
+    onTrackpadScrollBegin: noopUnsub,
+    onTrackpadScrollEnd: noopUnsub,
+    onSystemResume: noopUnsub,
+    setNotificationBadge: async () => {{}},
+    onNotificationBadgeClear: noopUnsub,
+
+    // client settings and connections
     getClientSettings: async () => null,
     setClientSettings: async () => {{}},
     getConnectionCatalog: async () => null,
     setConnectionCatalog: async () => false,
     discoverSshHosts: async () => [],
-    setNotificationBadge: async () => {{}},
-    onNotificationBadgeClear: noopUnsub,
-    onSystemResume: noopUnsub,
-    onTrackpadScrollBegin: noopUnsub,
-    onTrackpadScrollEnd: noopUnsub,
-    revealWindow: async () => {{}},
-    allowThreadPopout: async () => {{}},
-    revealThreadPopout: async () => {{}},
+    resolveSshHost: async () => null,
+    ensureSshEnvironment: async () => null,
+    releaseSshTunnelClaim: async () => {{}},
+    disconnectSshEnvironment: async () => {{}},
+    fetchSshEnvironmentDescriptor: async () => null,
+    bootstrapSshBearerSession: async () => null,
+    fetchSshSessionState: async () => null,
+    onSshPasswordPrompt: noopUnsub,
+    onSshPasswordPromptSettled: noopUnsub,
+    resolveSshPasswordPrompt: async () => {{}},
+
+    // exposure, wsl and updates are all off on this host
+    getServerExposureState: async () => ({{
+      mode: "local",
+      endpointUrl: null,
+      advertisedHost: null,
+      tailscaleServeEnabled: false,
+      tailscaleServePort: 443,
+    }}),
+    setServerExposureMode: async () => ({{
+      mode: "local",
+      endpointUrl: null,
+      advertisedHost: null,
+      tailscaleServeEnabled: false,
+      tailscaleServePort: 443,
+    }}),
+    setTailscaleServeEnabled: async () => ({{
+      mode: "local",
+      endpointUrl: null,
+      advertisedHost: null,
+      tailscaleServeEnabled: false,
+      tailscaleServePort: 443,
+    }}),
+    getAdvertisedEndpoints: async () => [],
+    getWslState: async () => ({{
+      enabled: false,
+      distro: null,
+      available: false,
+      wslOnly: false,
+      distros: [],
+      preflightError: null,
+    }}),
+    setWslBackendEnabled: async () => ({{
+      enabled: false, distro: null, available: false, wslOnly: false, distros: [], preflightError: null,
+    }}),
+    setWslDistro: async () => ({{
+      enabled: false, distro: null, available: false, wslOnly: false, distros: [], preflightError: null,
+    }}),
+    setWslOnly: async () => ({{
+      enabled: false, distro: null, available: false, wslOnly: false, distros: [], preflightError: null,
+    }}),
+    getPrimaryPasteEnabled: () => true,
+    getDatabaseMigrationProgress: async () => null,
+    getUpdateState: async () => ({{
+      enabled: false,
+      status: "disabled",
+      channel: "latest",
+      currentVersion: "0.1.0",
+      hostArch: "arm64",
+      appArch: "arm64",
+      runningUnderArm64Translation: false,
+      availableVersion: null,
+      downloadedVersion: null,
+      releaseNotes: [],
+      omittedReleaseCount: 0,
+      downloadPercent: null,
+      checkedAt: null,
+      message: null,
+      errorContext: null,
+      canRetry: false,
+    }}),
+    setUpdateChannel: async () => ({{ enabled: false, status: "disabled", channel: "latest" }}),
+    checkForUpdate: async () => ({{ ok: false }}),
+    downloadUpdate: async () => ({{ ok: false }}),
+    installUpdate: async () => ({{ ok: false }}),
+    onUpdateState: noopUnsub,
+
+    // snapshot and preview stay inert
+    requestSnapShotPermissions: async () => {{}},
+    getSnapShotState: async () => ({{
+      mode: "unavailable",
+      shortcut: "",
+      shortcutRegistered: false,
+      shortcutMessage: null,
+    }}),
+    setupSnapShot: async () => {{}},
+    previewSnapShotConfig: async () => null,
+    applySnapShotConfig: async () => null,
+    checkSnapShotShortcut: async () => ({{ available: false }}),
+    setSnapShotShortcutSuppressed: async () => {{}},
+    listPendingSnapShots: async () => [],
+    readSnapShot: async () => null,
+    setSnapShotAnimationDestination: async () => {{}},
+    dismissSnapShotAnimation: async () => {{}},
+    acknowledgeSnapShot: async () => {{}},
+    onSnapShotEvent: noopUnsub,
+    restartAudioService: async () => false,
+
+    cliCommand: {{
+      getState: async () => ({{ installed: false, onPath: false, version: null }}),
+      install: async () => ({{ installed: false, onPath: false, version: null }}),
+      uninstall: async () => ({{ installed: false, onPath: false, version: null }}),
+      addToPath: async () => ({{ installed: false, onPath: false, version: null }}),
+    }},
+    webLinks: {{
+      setReady: async () => {{}},
+      onOpen: noopUnsub,
+    }},
+    appActivation: {{
+      setReady: async () => {{}},
+      complete: async () => {{}},
+      onRequest: noopUnsub,
+    }},
+    preview: new Proxy({{}}, {{
+      get: () => async () => null,
+    }}),
   }};
 }})();"#
     )
@@ -228,6 +414,14 @@ fn shell_path() -> String {
 
 fn main() {
     tauri::Builder::default()
+        // A second launch must not start a second backend: it would fail on the port and on the
+        // userdata ownership lock and sit in wait_ready until it times out.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .setup(|app| {
             let (child, seed, port, home) = start_backend(&app.handle())?;
             app.manage(Backend {
@@ -264,8 +458,12 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // The backend only serves this window, so closing it ends the app instead of leaving
+            // a process with no window that a Dock reopen would have nothing to redraw.
             if let WindowEvent::Destroyed = event {
-                stop_backend(&window.app_handle().clone());
+                let handle = window.app_handle().clone();
+                stop_backend(&handle);
+                handle.exit(0);
             }
         })
         .build(tauri::generate_context!())
