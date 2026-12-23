@@ -92,3 +92,19 @@ iconutil -c icns /tmp/iconset -o icons/icon.icns
 - 单实例锁未做：重复启动会在端口与数据目录所有权上失败（后端自带所有权锁会拒绝）
 - 退出时随包后端由 `WindowEvent::Destroyed` / `RunEvent::Exit` 回收
 - 签名走本机默认可信证书，未做公证
+
+## 七、两个必须知道的坑
+
+**壳必须等后端就绪再开窗。** 全新数据目录首启要跑迁移，而后端只在迁移完成后才 `Listening`；
+webview 过早导航会拿到 connection refused，且 **不会自行重试**，表现为窗口永远空白。
+`wait_ready()` 在建树窗口之前轮询 TCP 连通（上限 90s）就是为了堵这个坑。
+
+**重置要同时清两处。** bearer 由 T3 前端目己持久化，存于 WKWebView 的站点数据里：
+只删服务端的 `statev2.sqlite` 会留下一个旧服务器签发的死 token，页面会停在鉴权失败的界面上。
+完整重置：
+
+```sh
+osascript -e 'tell application "T3 Code" to quit'
+rm -rf "$HOME/Library/Application Support/dev.t3code.shell"
+rm -rf "$HOME/Library/WebKit/dev.t3code.shell"
+```

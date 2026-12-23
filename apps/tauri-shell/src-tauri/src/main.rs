@@ -1,8 +1,10 @@
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command as OsCommand, Stdio};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tauri::{Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
@@ -197,6 +199,20 @@ fn start_backend(app: &tauri::AppHandle) -> Result<(Child, String, u16, PathBuf)
     Ok((child, seed, port, home))
 }
 
+/// The backend owns a bounded readiness window: a fresh data directory runs migrations for
+/// several seconds, and a webview that navigates too early never retries on its own.
+fn wait_ready(port: u16, timeout: Duration) -> bool {
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    false
+}
+
 /// Providers are launched from a login shell; give the backend a usable PATH.
 fn shell_path() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
@@ -219,6 +235,15 @@ fn main() {
             });
 
             let http_base = format!("http://127.0.0.1:{port}");
+            if !wait_ready(port, Duration::from_secs(90)) {
+                let log = home.join("server.log");
+                return Err(format!(
+                    "backend did not accept connections on {http_base}; see {}",
+                    log.display()
+                )
+                .into());
+            }
+
             let window = WebviewWindowBuilder::new(
                 app,
                 "main",
