@@ -580,6 +580,22 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "live-thread-titles",
+    title: msg("Rename running threads"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("beta live title rename regenerate drift running thread intent name")],
+  },
+  {
+    id: "live-thread-title-window",
+    title: msg("Rename window"),
+    to: "/settings/labs",
+    // Shown only while live renaming is on, so search lands on the switch that turns it on.
+    targetId: "live-thread-titles",
+    scope: "environment-defaults",
+    searchTerms: [msg("live title rename window seconds quiet debounce delay regenerate")],
+  },
+  {
     id: "thread-group-tint",
     title: msg("Group color background"),
     to: "/settings/labs",

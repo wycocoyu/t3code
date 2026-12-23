@@ -1503,8 +1503,14 @@ const WorkflowSkippedRunsKept = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: MAX_WORKFLOW_SKIPPED_RUNS_KEPT }),
 );
 
+export const MIN_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS = 15;
+export const DEFAULT_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS = 120;
+export const MAX_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS = 3_600;
 const LiveThreadTitleRenamingDebounceSeconds = Schema.Int.check(
-  Schema.isBetween({ minimum: 15, maximum: 3_600 }),
+  Schema.isBetween({
+    minimum: MIN_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS,
+    maximum: MAX_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS,
+  }),
 );
 
 const UsageHistoryRetentionDays = Schema.Union([
@@ -1771,7 +1777,7 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Seconds a running thread must go without new output before its title is regenerated. */
   liveThreadTitleRenamingDebounceSeconds: LiveThreadTitleRenamingDebounceSeconds.pipe(
-    Schema.withDecodingDefault(Effect.succeed(120)),
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS)),
   ),
   branchNamingMode: BranchNamingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("static" as const)),

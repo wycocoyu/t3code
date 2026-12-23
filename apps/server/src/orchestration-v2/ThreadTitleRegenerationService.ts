@@ -4,11 +4,9 @@ import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContext
 import {
   CommandId,
   type ChatAttachment,
-  isListedThreadLineage,
   type MessageId,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
   type RunId,
   type ServerSettingsError,
   TextGenerationError,
@@ -16,8 +14,8 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import type * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -76,33 +74,6 @@ function failureMessage(cause: Cause.Cause<unknown>): string {
   const detail = output.slice(output.lastIndexOf("\n") + 1).trimStart();
   if (detail.length <= MAX_FAILURE_MESSAGE_LENGTH) return detail;
   return `${graphemePrefix(detail, MAX_FAILURE_MESSAGE_LENGTH - 1)}…`;
-}
-
-/**
- * Whether a running thread may be renamed from the output it has settled. Off keeps titles as they
- * are, a title the user typed stays theirs, and a thread the agents do not list (a subagent, a side
- * chat, a workflow step) has no title anyone is watching. One rename runs at a time, and the output
- * must be newer than the last rename's answer, so a reply reported twice is titled once.
- */
-export function liveThreadTitleRenamingDue(input: {
-  readonly enabled: boolean;
-  readonly thread: Pick<
-    OrchestrationV2AppThread,
-    "lineage" | "titleRenamed" | "titleRegeneration" | "lastTitleRegeneration"
-  >;
-  readonly run: OrchestrationV2Run | undefined;
-  readonly outputAtMs: number;
-}): boolean {
-  if (
-    !input.enabled ||
-    input.thread.titleRenamed === true ||
-    !isListedThreadLineage(input.thread.lineage) ||
-    input.thread.titleRegeneration != null
-  )
-    return false;
-  if (input.run === undefined || !ThreadManagementService.isActiveRun(input.run)) return false;
-  const last = input.thread.lastTitleRegeneration;
-  return last == null || input.outputAtMs > DateTime.toEpochMillis(last.completedAt);
 }
 
 const make = Effect.gen(function* () {

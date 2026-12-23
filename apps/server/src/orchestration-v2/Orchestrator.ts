@@ -173,7 +173,7 @@ import {
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
-import { liveThreadTitleRenamingDue } from "./ThreadTitleRegenerationService.ts";
+import { liveThreadTitleRenamingDue } from "./LiveThreadTitles.ts";
 import {
   ContextHandoffServiceV2,
   readForkHistoryItems,
@@ -4201,11 +4201,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
-  // A long run drifts from the title its first message earned. Once live renaming is on, an assistant
-  // reply settling opens a window, and the thread is renamed from its whole conversation once the
-  // window closes without newer output. Waiting for a lull keeps the model calls rare.
+  // A long run drifts from the title its first message earned. Once live renaming is on, a reply
+  // settling or the run ending opens a window, and the thread is renamed from its whole conversation
+  // once the window closes without newer output. Waiting for a lull keeps the model calls rare.
   const retitleDriftingThread = Effect.fn("Orchestrator.retitleDriftingThread")(
-    function* (threadId: ThreadId, sequence: number) {
+    function* (threadId: ThreadId, sequence: number, runId?: RunId) {
       const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
       if (!settings.liveThreadTitleRenamingEnabled) return;
       yield* Effect.sleep(Duration.seconds(settings.liveThreadTitleRenamingDebounceSeconds));
@@ -4220,8 +4220,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ["runs", "messages"],
             { messageRoles: ["assistant"] },
           );
+          // A settling reply titles a run at work; a completion titles the reply that ended it.
+          const candidates =
+            runId === undefined ? messages : messages.filter((message) => message.runId === runId);
           let newest: OrchestrationV2ConversationMessage | undefined;
-          for (const message of messages) {
+          for (const message of candidates) {
             if (message.streaming || message.runId === null) continue;
             if (
               newest === undefined ||
@@ -4235,7 +4238,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !liveThreadTitleRenamingDue({
               enabled: liveThreadTitleRenamingEnabled,
               thread,
-              run: runs.find((run) => run.id === output.runId),
+              run: runs.find((run) => run.id === (runId ?? output.runId)),
+              trigger: runId === undefined ? "output" : "run_end",
               outputAtMs: DateTime.toEpochMillis(output.updatedAt),
             })
           )
@@ -4261,12 +4265,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
     },
-    (effect, threadId, sequence) =>
+    (effect, threadId, sequence, runId?: RunId) =>
       effect.pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to rename a drifting thread", {
             threadId,
             sequence,
+            runId,
             cause,
           }),
         ),
@@ -20268,6 +20273,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
   const activated = (yield* ServerActivation) ?? Effect.void;
+  // Live renaming waits here, keyed by what opened the window: newer output replaces the wait it
+  // started, while a run's completion keeps a wait of its own so the two cannot cancel each other.
+  const liveTitleWindows = yield* FiberMap.make<string>();
   const handleRunUpdate = Effect.fn("Orchestrator.handleRunUpdate")(
     function* (stored: OrchestrationV2StoredEvent, afterCaptureFailure = false) {
       if (stored.event.type !== "run.updated") return;
@@ -20327,6 +20335,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
           ),
         );
+        if (run.status === "completed") {
+          yield* FiberMap.run(
+            liveTitleWindows,
+            `${threadId}:${run.id}`,
+            retitleDriftingThread(threadId, stored.sequence, run.id),
+          );
+        }
         yield* threadDispatch
           .withLock(
             threadId,
@@ -20513,9 +20528,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.forkScoped,
     );
 
-  // Live renaming waits here, one window per thread: output settling while one waits replaces it
-  // instead of stacking another, so a busy run is titled at its lulls and not at every reply.
-  const liveTitleWindows = yield* FiberMap.make<ThreadId>();
   yield* eventSink
     .stream({ afterSequence: terminalEventsAfterSequence, eventType: "message.updated" })
     .pipe(
@@ -20528,7 +20540,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Stream.runForEach((stored) =>
         FiberMap.run(
           liveTitleWindows,
-          stored.event.threadId,
+          `${stored.event.threadId}:output`,
           retitleDriftingThread(stored.event.threadId, stored.sequence),
         ),
       ),
