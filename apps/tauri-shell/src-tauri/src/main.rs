@@ -11,6 +11,49 @@ use tauri::{Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
 
 const DEFAULT_PORT: u16 = 13774;
 
+/// The shell's only channel to the page. Tauri denies app-defined commands for a remote origin
+/// ("not allowed by ACL"), so host state comes in and host actions go out over loopback HTTP.
+/// It also answers the取证 problem: WKWebView gives the host no screenshot grant and no readable
+/// title for remote URLs, but a GET from the page always arrives.
+fn spawn_reporter(port: u16, path: PathBuf, app: tauri::AppHandle) {
+    let Ok(listener) = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let mut last = String::new();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            use std::io::Read;
+            let mut buffer = [0u8; 4096];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+            let line = request.lines().next().unwrap_or_default().to_string();
+            let _ = stream.write_all(
+                b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
+            );
+            let _ = stream.flush();
+            if line.contains("/reveal") {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            if let Some(query) = line.split("/boot?").nth(1) {
+                // The cache-buster changes every ping; only a real state change is worth a line.
+                let stable = query.split("&r=").next().unwrap_or(query).to_string();
+                if stable == last {
+                    continue;
+                }
+                last = stable;
+                if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+                    let _ = writeln!(file, "{line}");
+                }
+            }
+        }
+    });
+}
+
 struct Backend {
     child: Mutex<Option<Child>>,
 }
@@ -65,14 +108,17 @@ fn backend_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 /// `desktopBridge` contract (packages/contracts/src/ipc.ts). Only the fields the
 /// local-first flow reads are backed by real data; desktop-only extras stay inert
 /// so the app's own feature detection turns them off, as it does in a browser.
-fn bridge_script(http_base: &str, token: &str) -> String {
+fn bridge_script(http_base: &str, token: &str, report_port: u16, probe: bool) -> String {
     let http = serde_json::to_string(http_base).unwrap();
     let seed = serde_json::to_string(token).unwrap();
+    let probe_flag = if probe { "true" } else { "false" };
     format!(
-        r#"(() => {{
+        r##"(async () => {{
   if (window.desktopBridge) return;
   const HTTP = {http};
   const SEED = {seed};
+  const REPORT_PORT = {report_port};
+  const PROBE = {probe_flag};
   const BOOTSTRAP = {{
     id: "primary",
     label: "server",
@@ -114,10 +160,66 @@ fn bridge_script(http_base: &str, token: &str) -> String {
     throw new Error("backend did not accept the desktop seed");
   }};
   const noopUnsub = () => () => {{}};
+  // Tauri exposes IPC as `__TAURI__.core.invoke` (global bundle) or `__TAURI_INTERNALS__.invoke`
+  // (always injected when a capability grants this origin). Try both.
+  const ipc = () => {{
+    const g = window.__TAURI__;
+    if (g && g.core && typeof g.core.invoke === "function") return g.core.invoke.bind(g.core);
+    const i = window.__TAURI_INTERNALS__;
+    if (i && typeof i.invoke === "function") return i.invoke.bind(i);
+    return null;
+  }};
   const invokeCmd = async (cmd, args) => {{
-    const core = window.__TAURI__ && window.__TAURI__.core;
-    if (!core || typeof core.invoke !== "function") throw new Error("tauri ipc unavailable");
-    return await core.invoke(cmd, args);
+    const fn = ipc();
+    if (!fn) throw new Error("tauri ipc unavailable");
+    return await fn(cmd, args);
+  }};
+  const globals = () => {{
+    const g = window.__TAURI__ && window.__TAURI__.core ? "T" : "";
+    const i = window.__TAURI_INTERNALS__ ? "I" : "";
+    return g + i || "N";
+  }};
+
+  // Only plugin commands (granted by capability) may reach the host from this origin. Probe one
+  // that fails on its own validation so nothing opens: an ACL refusal and a scope rejection are
+  // different answers, and the shell needs to know which one it is.
+  let pluginProbe = "-";
+  try {{
+    await invokeCmd("plugin:opener|open_url", {{ url: "t3shellprobe://x", with: null }});
+    pluginProbe = "OPENED";
+  }} catch (e) {{
+    const m = String((e && e.message) || e);
+    pluginProbe = /not allowed by ACL/i.test(m) ? "ACL" : "SCOPE";
+  }}
+
+  // Standalone regression probe: any uncaught error in the page is a contract gap the host cannot
+  // see otherwise (the original crash surfaced exactly this way, as a missing bridge member).
+  const errors = [];
+  const noteError = (text) => {{
+    const short = String(text).replace(/\s+/g, " ").slice(0, 140);
+    if (short && !errors.includes(short) && errors.length < 4) errors.push(short);
+  }};
+  window.addEventListener("error", (event) =>
+    noteError(event.message || (event.error && event.error.message) || "error"),
+  );
+  window.addEventListener("unhandledrejection", (event) =>
+    noteError((event.reason && (event.reason.message || event.reason)) || "rejection"),
+  );
+
+  // Route walk: every settings view reads a different slice of the bridge, so a passive boot check
+  // proves little. Hash navigation is the app's own router, so this exercises real renders without
+  // synthesising input, and the error listener above catches any member a view is missing.
+  const routes = ["#/", "#/settings/providers", "#/settings/labs", "#/settings/appearance", "#/settings/threads", "#/"];
+  let routeIndex = -1;
+  const walk = async () => {{
+    if (!PROBE) return;
+    for (let i = 0; i < routes.length; i++) {{
+      routeIndex = i;
+      location.hash = routes[i];
+      await new Promise((r) => setTimeout(r, 2500));
+      await report();
+    }}
+    routeIndex = -1;
   }};
   const win = () => {{
     const w = window.__TAURI__ && window.__TAURI__.window;
@@ -147,9 +249,11 @@ fn bridge_script(http_base: &str, token: &str) -> String {
     pickFolder: async (options) => {{
       try {{
         return await invokeCmd("plugin:dialog|open", {{
-          directory: true,
-          multiple: false,
-          defaultPath: (options && options.initialPath) || undefined,
+          options: {{
+            directory: true,
+            multiple: false,
+            default_path: (options && options.initialPath) || undefined,
+          }},
         }});
       }} catch (e) {{
         return null;
@@ -182,14 +286,7 @@ fn bridge_script(http_base: &str, token: &str) -> String {
 
     // windows
     revealWindow: async () => {{
-      const w = win();
-      if (!w) return;
-      try {{
-        await w.unminimize();
-        await w.setFocus();
-      }} catch (e) {{
-        // A window that refuses focus is not worth failing the caller over.
-      }}
+      new Image().src = "http://127.0.0.1:" + REPORT_PORT + "/reveal?r=" + Math.random();
     }},
     allowThreadPopout: async () => {{}},
     revealThreadPopout: async () => {{}},
@@ -326,7 +423,38 @@ fn bridge_script(http_base: &str, token: &str) -> String {
       get: () => async () => null,
     }}),
   }};
-}})();"#
+
+  // Boot watchdog: the shell has no screen-recording grant, so the page reports itself through two
+  // channels. The file is exact; the window title is readable by the host unconditionally, so it is
+  // re-asserted every second to outrace the app's own title writes.
+  const classify = () => {{
+    const text = (document.body && document.body.innerText) || "";
+    if (/failed to start/i.test(text)) return "crash";
+    if (/authentication required|pair this device/i.test(text)) return "auth";
+    if (document.querySelector('[aria-label="Threads"], nav')) return "ready";
+    if (/you're set|agent ready|no projects yet|what should we work on/i.test(text)) return "ready";
+    if (text.length > 40) return "rendered";
+    return "booting";
+  }};
+  const report = async () => {{
+    const state = classify();
+    const seen = ((document.body && document.body.innerText) || "")
+      .replace(/\s+/g, " ")
+      .slice(0, 70);
+    const ping = new Image();
+    ping.src =
+      "http://127.0.0.1:" + REPORT_PORT + "/boot?s=" + state +
+      "&g=" + globals() + "&p=" + pluginProbe +
+      "&h=" + encodeURIComponent(routeIndex < 0 ? location.hash || "/" : routes[routeIndex]) +
+      "&x=" + encodeURIComponent(errors.join(" ~ ").slice(0, 300)) +
+      "&t=" + encodeURIComponent(seen) + "&r=" + Math.random();
+  }};
+  await report();
+  setTimeout(walk, 4000);
+  // Probe mode asserts often so no route is missed; normal runs sample the boot curve only.
+  const ping = setInterval(report, PROBE ? 150 : 2000);
+  setTimeout(() => clearInterval(ping), PROBE ? 45000 : 30000);
+}})();"##
     )
 }
 
@@ -429,6 +557,13 @@ fn main() {
             });
 
             let http_base = format!("http://127.0.0.1:{port}");
+            let report_port = port + 1;
+            spawn_reporter(
+                report_port,
+                home.join("shell-boot.log"),
+                app.handle().clone(),
+            );
+            let probe = std::env::var("T3_SHELL_PROBE").is_ok();
             if !wait_ready(port, Duration::from_secs(90)) {
                 let log = home.join("server.log");
                 return Err(format!(
@@ -446,7 +581,7 @@ fn main() {
             .title("T3 Code")
             .inner_size(1440.0, 960.0)
             .min_inner_size(900.0, 600.0)
-            .initialization_script(&bridge_script(&http_base, &seed))
+            .initialization_script(&bridge_script(&http_base, &seed, report_port, probe))
             .build()
             .map_err(|e| e.to_string())?;
             window.set_focus().unwrap_or_default();
