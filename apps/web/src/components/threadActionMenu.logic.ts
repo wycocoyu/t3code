@@ -416,18 +416,13 @@ export function buildSidebarThreadMenuItems(
       ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")) }]
       : []),
   ];
+  const groupActions: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> =
+    state.grouped === undefined
+      ? []
+      : buildGroupMenuItems({ grouped: state.grouped, groups: [] }, resolve).map(
+          ({ icon: _icon, ...item }) => item,
+        );
   const organize: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
-    ...(state.grouped !== undefined
-      ? [
-          {
-            id: "group" as const,
-            label: state.grouped ? resolve(msg("Move to group…")) : resolve(msg("Add to group…")),
-          },
-          ...(state.grouped
-            ? [{ id: "ungroup" as const, label: resolve(msg("Remove from group")) }]
-            : []),
-        ]
-      : []),
     ...(state.canMoveWorkspace
       ? [
           {
@@ -481,6 +476,7 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      ...groupActions,
       ...submenuOrSingle(
         {
           id: "organize",
