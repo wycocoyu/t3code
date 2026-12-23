@@ -173,6 +173,7 @@ import {
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
+import { liveThreadTitleRenamingDue } from "./ThreadTitleRegenerationService.ts";
 import {
   ContextHandoffServiceV2,
   readForkHistoryItems,
@@ -4199,6 +4200,78 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       [effect],
     );
   });
+
+  // A long run drifts from the title its first message earned. Once live renaming is on, an assistant
+  // reply settling opens a window, and the thread is renamed from its whole conversation once the
+  // window closes without newer output. Waiting for a lull keeps the model calls rare.
+  const retitleDriftingThread = Effect.fn("Orchestrator.retitleDriftingThread")(
+    function* (threadId: ThreadId, sequence: number) {
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+      if (!settings.liveThreadTitleRenamingEnabled) return;
+      yield* Effect.sleep(Duration.seconds(settings.liveThreadTitleRenamingDebounceSeconds));
+      yield* threadDispatch.withLock(
+        threadId,
+        Effect.gen(function* () {
+          const { liveThreadTitleRenamingEnabled } = yield* serverSettings.getSettings.pipe(
+            Effect.orDie,
+          );
+          const { thread, runs, messages } = yield* projectionStore.getThreadRecords(
+            threadId,
+            ["runs", "messages"],
+            { messageRoles: ["assistant"] },
+          );
+          let newest: OrchestrationV2ConversationMessage | undefined;
+          for (const message of messages) {
+            if (message.streaming || message.runId === null) continue;
+            if (
+              newest === undefined ||
+              DateTime.toEpochMillis(message.updatedAt) > DateTime.toEpochMillis(newest.updatedAt)
+            )
+              newest = message;
+          }
+          const output = newest;
+          if (output === undefined) return;
+          if (
+            !liveThreadTitleRenamingDue({
+              enabled: liveThreadTitleRenamingEnabled,
+              thread,
+              run: runs.find((run) => run.id === output.runId),
+              outputAtMs: DateTime.toEpochMillis(output.updatedAt),
+            })
+          )
+            return;
+          const commandId = CommandId.make(`command:live-thread-title:${threadId}:${sequence}`);
+          const now = yield* DateTime.now;
+          yield* writeSystemEvents(
+            [
+              {
+                type: "thread.metadata-updated",
+                threadId,
+                providerInstanceId: thread.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...thread,
+                  titleRegeneration: { requestId: commandId, startedAt: now },
+                  updatedAt: now,
+                },
+              },
+            ],
+            [pendingThreadTitleGenerationEffect(commandId, threadId, { type: "regenerate" })],
+          );
+        }),
+      );
+    },
+    (effect, threadId, sequence) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to rename a drifting thread", {
+            threadId,
+            sequence,
+            cause,
+          }),
+        ),
+      ),
+  );
 
   // A steer still pending after its run ended was never read: the provider marks one it read
   // completed, and one Stop dropped cancelled. It runs next, in its place among waiting messages.
@@ -20434,6 +20507,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Effect.logWarning("Failed to deliver deferred steering", { cause }),
           ),
           (effect, stored) => threadReactions.run(stored.event.threadId, effect),
+        ),
+      ),
+      withoutParentSpan,
+      Effect.forkScoped,
+    );
+
+  // Live renaming waits here, one window per thread: output settling while one waits replaces it
+  // instead of stacking another, so a busy run is titled at its lulls and not at every reply.
+  const liveTitleWindows = yield* FiberMap.make<ThreadId>();
+  yield* eventSink
+    .stream({ afterSequence: terminalEventsAfterSequence, eventType: "message.updated" })
+    .pipe(
+      Stream.filter(
+        (stored) =>
+          stored.event.type === "message.updated" &&
+          stored.event.payload.role === "assistant" &&
+          !stored.event.payload.streaming,
+      ),
+      Stream.runForEach((stored) =>
+        FiberMap.run(
+          liveTitleWindows,
+          stored.event.threadId,
+          retitleDriftingThread(stored.event.threadId, stored.sequence),
         ),
       ),
       withoutParentSpan,

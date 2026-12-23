@@ -1503,6 +1503,10 @@ const WorkflowSkippedRunsKept = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: MAX_WORKFLOW_SKIPPED_RUNS_KEPT }),
 );
 
+const LiveThreadTitleRenamingDebounceSeconds = Schema.Int.check(
+  Schema.isBetween({ minimum: 15, maximum: 3_600 }),
+);
+
 const UsageHistoryRetentionDays = Schema.Union([
   Schema.Int.check(Schema.isGreaterThan(0)),
   Schema.Literal("unlimited"),
@@ -1761,6 +1765,14 @@ export const ServerSettings = Schema.Struct({
     ),
   ),
   threadTitleInstructions: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** Beta: rename a running thread once its work has drifted from the title it was given. Off renames only on request. */
+  liveThreadTitleRenamingEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+  /** Seconds a running thread must go without new output before its title is regenerated. */
+  liveThreadTitleRenamingDebounceSeconds: LiveThreadTitleRenamingDebounceSeconds.pipe(
+    Schema.withDecodingDefault(Effect.succeed(120)),
+  ),
   branchNamingMode: BranchNamingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("static" as const)),
   ),
@@ -2494,6 +2506,10 @@ export const ServerSettingsPatch = Schema.Struct({
   ghqCloneLayout: Schema.optionalKey(Schema.Boolean),
   textGenerationModelSelection: Schema.optionalKey(ModelSelectionPatch),
   threadTitleInstructions: Schema.optionalKey(TrimmedString),
+  liveThreadTitleRenamingEnabled: Schema.optionalKey(Schema.Boolean),
+  liveThreadTitleRenamingDebounceSeconds: Schema.optionalKey(
+    LiveThreadTitleRenamingDebounceSeconds,
+  ),
   branchNamingMode: Schema.optionalKey(BranchNamingMode),
   branchNamePrefix: Schema.optionalKey(TrimmedString),
   branchNameInstructions: Schema.optionalKey(TrimmedString),
