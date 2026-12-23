@@ -86,12 +86,48 @@ iconutil -c icns /tmp/iconset -o icons/icon.icns
 
 后端日志写在该目录下的 `server.log`。
 
-## 六、当前边界
+## 六、壳与页面之间的唯一通道：loopback HTTP
+
+Tauri v2 对**远程 origin** 只开放插件命令，自定义命令一律 `Command <name> not allowed by ACL`
+（实测：`plugin:opener|open_url` 返回的是作用域错误而非 ACL 拒绝，说明插件路径是通的）。
+所以壳不注册任何 `#[tauri::command]`，而是监听 `127.0.0.1:(port+1)`：
+
+| 路径 | 方向 | 作用 |
+| :--- | :--- | :--- |
+| `/boot?...` | 页→壳 | 启动自检上报（状态/路由/未捕获错误），去重后追写 `t3-home/shell-boot.log` |
+| `/reveal` | 页→壳 | `desktopBridge.revealWindow()` 的真实实现 |
+
+页面用 `new Image().src` 发请求，不受 CORS 与 CSP 约束，因此一定可达。
+
+### 启动自检
+
+壳拿不到屏幕录制权限，WKWebView 也不向宿主暴露网页内容，取证只能靠页面自报。
+默认只采样启动曲线；置 `T3_SHELL_PROBE=1` 直接启动二进制，会额外走一遍
+`#/ → settings/{providers,labs,appearance,threads} → #/` 并高频上报：
+
+```sh
+T3_SHELL_PROBE=1 "/Applications/T3 Code.app/Contents/MacOS/t3-shell"
+```
+
+走查会改用户当前页面，**仅在显式开启时运行**。
+
+## 七、契约守卫
+
+`check-bridge.mjs` 从 `src/main.rs` 抽出注入脚本，做两件事：`node --check` 语法校验，
+以及与 `bridge-contract.json` 比对成员完整性（该清单由 `packages/contracts/src/ipc.ts` 的
+`DesktopBridge` 生成，86 个必填成员）。
+
+它实际拦住过两个坑：注入脚本曾有语法错误（编译不报错，只在运行时静默失效）；
+路由字符串 `"#/settings/..."` 里的 `"#` 会提前终止 `r#"..."#` 原始字面量，必须用 `r##"..."##`。
+
+## 八、当前边界
 
 - 仅 macOS arm64 实测；`bundle.target` 只开了 `app`
-- 单实例锁未做：重复启动会在端口与数据目录所有权上失败（后端自带所有权锁会拒绝）
-- 退出时随包后端由 `WindowEvent::Destroyed` / `RunEvent::Exit` 回收
+- 单实例已验证：运行中重复 `open` 不会多起后端，只会把已有窗口带到前台
+- 退出时随包后端由 `WindowEvent::Destroyed` / `RunEvent::Exit` 回收，已实测无残留
 - 签名走本机默认可信证书，未做公证
+- `receiveProviderAuthCallback` / `cancelProviderAuthCallback` 故意不实现：壳未注册自定义 URL scheme，
+  缺这两个成员会让前端回退到浏览器式登录（外部打开 + 粘贴 code）
 
 ## 七、两个必须知道的坑
 
