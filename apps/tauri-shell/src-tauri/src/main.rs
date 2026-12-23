@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tauri::{Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
 
+mod pilot;
+
 const DEFAULT_PORT: u16 = 13774;
 
 /// The shell's only channel to the page. Tauri denies app-defined commands for a remote origin
@@ -672,6 +674,10 @@ fn main() {
             .inner_size(1440.0, 960.0)
             .min_inner_size(900.0, 600.0)
             .initialization_script(&bridge_script(&http_base, &seed, report_port, probe))
+            .initialization_script(&pilot::script(
+                report_port,
+                std::env::var("T3_SHELL_PILOT").is_ok(),
+            ))
             .build()
             .map_err(|e| e.to_string())?;
             window.set_focus().unwrap_or_default();
