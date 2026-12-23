@@ -958,6 +958,11 @@ describe("ThreadTitleRegenerationService", () => {
             outputAtMs,
           });
         const requestId = CommandId.make("command:title:live-guard:prior");
+        // The leaf keeps its own copy so the orchestrator can ask it without importing the service.
+        assert.sameMembers(
+          [...LiveThreadTitles.WORKING_RUN_STATUSES],
+          [...ThreadManagement.ACTIVE_RUN_STATUSES],
+        );
 
         assert.isTrue(due("output"));
         assert.isTrue(due("run_end", {}, { ...run, status: "completed" }));
@@ -989,6 +994,9 @@ describe("ThreadTitleRegenerationService", () => {
         // A run that stopped working is titled by its completion, not by a late reply update.
         assert.isFalse(due("output", {}, { ...run, status: "completed" }));
         assert.isFalse(due("run_end", {}, { ...run, status: "rolled_back" }));
+        // A session that died mid-run settles the run failed, so nothing asks to rename it.
+        assert.isFalse(due("run_end", {}, { ...run, status: "failed" }));
+        assert.isFalse(due("run_end", {}, { ...run, status: "interrupted" }));
         assert.isFalse(
           LiveThreadTitles.liveThreadTitleRenamingDue({
             enabled: true,

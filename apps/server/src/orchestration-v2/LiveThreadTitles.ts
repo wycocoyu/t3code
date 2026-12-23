@@ -5,13 +5,13 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-/** A run that has been started and has not settled yet; mirrors `ACTIVE_RUN_STATUSES`. */
-const WORKING_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
+/** A run that has been started and has not settled yet; the guard test ties it to the original. */
+export const WORKING_RUN_STATUSES = [
   "preparing",
   "starting",
   "running",
   "waiting",
-]);
+] as const satisfies ReadonlyArray<OrchestrationV2Run["status"]>;
 
 /**
  * Whether a running thread may be renamed from output it has settled. Off, a title the user typed,
@@ -39,7 +39,9 @@ export function liveThreadTitleRenamingDue(input: {
   const run = input.run;
   if (run === undefined) return false;
   const worthTitling =
-    input.trigger === "output" ? WORKING_RUN_STATUSES.has(run.status) : run.status === "completed";
+    input.trigger === "output"
+      ? (WORKING_RUN_STATUSES as ReadonlyArray<OrchestrationV2Run["status"]>).includes(run.status)
+      : run.status === "completed";
   if (!worthTitling) return false;
   const last = input.thread.lastTitleRegeneration;
   return last == null || input.outputAtMs > DateTime.toEpochMillis(last.completedAt);
