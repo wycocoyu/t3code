@@ -215,7 +215,7 @@ fn bridge_script(http_base: &str, token: &str, report_port: u16, probe: bool) ->
             requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
             client_label: "T3 Code",
             client_device_type: "desktop",
-            client_os: "macos",
+            client_os: "macOS",
           }}),
         }});
         if (res.status === 502 || res.status === 503 || res.status === 504) throw new Error("retry");
@@ -297,7 +297,7 @@ fn bridge_script(http_base: &str, token: &str, report_port: u16, probe: bool) ->
   }};
   window.desktopBridge = {{
     // identity
-    getClientPlatform: () => "macos",
+    getClientPlatform: () => "darwin",
     getAppBranding: () => null,
     getSystemLocale: () => navigator.language || "en-US",
     getPreferredSystemLanguages: () => navigator.languages || ["en-US"],

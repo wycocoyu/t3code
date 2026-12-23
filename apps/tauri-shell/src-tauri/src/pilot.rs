@@ -6,11 +6,12 @@ const PILOT_SCRIPT: &str = r##"
   if (window.__t3Pilot) return;
   window.__t3Pilot = true;
   const PORT = __PORT__;
+  const MODE = __MODE__;
   const step = (name, detail) => {
     const img = new Image();
     img.src =
       "http://127.0.0.1:" + PORT + "/boot?s=pilot&h=" + encodeURIComponent(name) +
-      "&t=" + encodeURIComponent(String(detail || "").replace(/\s+/g, " ").slice(0, 300)) +
+      "&t=" + encodeURIComponent(String(detail || "").replace(/\s+/g, " ").slice(0, 1800)) +
       "&r=" + Math.random();
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -36,6 +37,99 @@ const PILOT_SCRIPT: &str = r##"
   const run = async () => {
     await sleep(2500);
     step("00-boot", text().slice(0, 120));
+
+    if (MODE === "group") {
+      // Native flow, driven through the real menus: ungroup one thread, then re-create its group
+      // from the thread row's own menu so the whole create path is exercised, not just read.
+      const rows = () => [...document.querySelectorAll("[data-thread-item]")];
+      step("01-rows", "count=" + rows().length);
+      const openMenu = async (el) => {
+        const r = el.getBoundingClientRect();
+        // The handler lives on an inner element of the row, and events do not propagate downward,
+        // so the gesture must target whatever is actually painted at that point.
+        const target =
+          document.elementFromPoint(r.x + Math.min(60, r.width / 2), r.y + r.height / 2) ?? el;
+        target.dispatchEvent(
+          new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 60, clientY: r.y + r.height / 2, button: 2 }),
+        );
+        await sleep(1500);
+        return [...document.querySelectorAll('[role="menuitem"], [role="menu"] [aria-haspopup]')]
+          .map((m) => (m.textContent || "").trim().slice(0, 24))
+          .filter(Boolean);
+      };
+      const clickMenu = async (label) => {
+        const hit = [...document.querySelectorAll('[role="menuitem"], [role="menu"] [aria-haspopup]')].find((m) =>
+          (m.textContent || "").includes(label),
+        );
+        if (!hit) return false;
+        hit.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+        hit.click();
+        await sleep(1500);
+        return true;
+      };
+      let items = await openMenu(rows()[0]);
+      step("02-row-menu", items.join(" | ").slice(0, 300));
+      if (items.some((t) => t.includes("从分组中移除"))) {
+        await clickMenu("从分组中移除");
+        await sleep(2000);
+        step("03-ungrouped", "groups=" + [...document.querySelectorAll('[data-sidebar-row^="group:"]')].length);
+      }
+      items = await openMenu(rows()[0]);
+      step("04-menu-after", items.join(" | ").slice(0, 300));
+      await clickMenu("添加到分组");
+      await sleep(1200);
+      items = [...document.querySelectorAll('[role="menuitem"], [role="menu"] [aria-haspopup]')].map((m) =>
+        (m.textContent || "").trim().slice(0, 24),
+      );
+      step("05-submenu", items.join(" | ").slice(0, 300));
+      await clickMenu("新建分组");
+      await sleep(1800);
+      const dlg = document.querySelector('[role="dialog"], [role="alertdialog"]');
+      step("06-dialog", dlg ? (dlg.innerText || "").replace(/\s+/g, " ").slice(0, 260) : "NO DIALOG");
+      const input = dlg && (dlg.querySelector('input[type="text"], input:not([type])') || dlg.querySelector("input"));
+      if (input) {
+        input.focus();
+        document.execCommand("insertText", false, "1223 | 演示 | 手工分组");
+        await sleep(800);
+        step("07-typed", input.value.slice(0, 40));
+      }
+      const create = dlg && [...dlg.querySelectorAll("button")].find((b) => /创建分组|Edit group|Add to group/.test(b.textContent || ""));
+      step("08-create-btn", create ? (create.textContent || "").trim().slice(0, 30) : "NOT FOUND");
+      if (create) {
+        create.click();
+        await sleep(4000);
+      }
+      const groups = [...document.querySelectorAll('[data-sidebar-row^="group:"]')].map((e) =>
+        (e.innerText || "").replace(/\s+/g, " ").slice(0, 60),
+      );
+      step("09-groups", groups.join(" || ") || "NONE");
+      return;
+    }
+
+    if (MODE === "providers") {
+      // The enable control lives in the welcome wizard's "Add more agents" expander, not on the
+      // providers settings page, which only lists providers that are already enabled.
+      location.hash = "#/welcome";
+      await sleep(4000);
+      step("01-welcome", text().slice(0, 2000));
+      const more = findButton(["添加更多智能体", "Add more agents"]);
+      step("02-more-btn", more ? (more.textContent || "").trim().slice(0, 40) : "NOT FOUND");
+      if (more) {
+        more.click();
+        await sleep(2500);
+        step("03-expanded", text().slice(0, 2000));
+      }
+      const target = [...document.querySelectorAll("button, [role=button]")].find((b) =>
+        /启用.*Pi|Turn on.*Pi/i.test((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")),
+      );
+      step("04-target", target ? ((target.getAttribute("aria-label") || target.textContent) || "").trim().slice(0, 60) : "NONE");
+      if (target) {
+        target.click();
+        await sleep(8000);
+        step("05-pi-after", text().slice(0, 2000));
+      }
+      return;
+    }
 
     // Welcome page: enable Pi, then enter the app.
     if (/You're set|agent ready|已就绪|智能体/.test(text()) && findButton(["添加更多智能体", "Add more agents"])) {
@@ -131,7 +225,10 @@ pub fn script(port: u16, enabled: bool) -> String {
     let prompt = std::env::var("T3_SHELL_PILOT_PROMPT")
         .unwrap_or_else(|_| "回复一个字：好。不要调用任何工具。".to_string());
     let escaped = serde_json::to_string(&prompt).unwrap_or_else(|_| "\"hi\"".to_string());
+    let mode = std::env::var("T3_SHELL_PILOT_MODE").unwrap_or_else(|_| "thread".to_string());
+    let mode_lit = serde_json::to_string(&mode).unwrap_or_else(|_| "\"thread\"".to_string());
     PILOT_SCRIPT
         .replace("__PORT__", &port.to_string())
+        .replace("__MODE__", &mode_lit)
         .replace("__PROMPT__", &escaped)
 }
