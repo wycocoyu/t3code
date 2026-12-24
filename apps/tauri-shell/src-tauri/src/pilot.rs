@@ -237,6 +237,56 @@ const PILOT_SCRIPT: &str = r##"
       return;
     }
 
+    if (MODE === "reply") {
+      // Send into an EXISTING thread. The thread mode always lands on the new-session composer, so
+      // this opens the first sidebar thread first and then writes into that thread's own composer.
+      const rows = () =>
+        [...document.querySelectorAll("[data-thread-item]")].map((e) =>
+          (e.innerText || "").replace(/\s+/g, " ").slice(0, 60),
+        );
+      step("01-rows", "count=" + document.querySelectorAll("[data-thread-item]").length + "|" + rows().join(" || ").slice(0, 300));
+      const row = document.querySelector("[data-thread-item]");
+      if (!row) {
+        step("02-open", "NO THREAD ROW");
+        return;
+      }
+      const r = row.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + Math.min(80, r.width / 2), r.y + r.height / 2) ?? row;
+      hit.click();
+      await sleep(4000);
+      const box = document.querySelector('[contenteditable="true"]');
+      step("02-open", box ? "opened" : "NO COMPOSER body=" + text().slice(0, 160));
+      if (!box) return;
+      box.focus();
+      box.click();
+      await sleep(400);
+      document.execCommand("insertText", false, __PROMPT__);
+      await sleep(900);
+      step("04-typed", (box.textContent || "").slice(0, 120));
+      const submit = [...document.querySelectorAll("button, [role=button]")].find((b) =>
+        /Submit message|发送/i.test((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")),
+      );
+      if (!submit) {
+        step("05-submitted", "MISSING");
+        return;
+      }
+      submit.click();
+      step("05-submitted", "clicked");
+      // Watch that thread's row for a rename, so a stable title and a drifted one both show up.
+      const begin = Date.now();
+      let seen = "";
+      while (Date.now() - begin < 150000) {
+        await sleep(6000);
+        const mark = (rows()[0] || "NO ROW") + "#" + (/已搞定|工作了/.test(text()) ? "done" : "running");
+        if (mark !== seen) {
+          seen = mark;
+          step("06-watch", mark);
+        }
+      }
+      step("07-final", rows().join(" || ").slice(0, 300));
+      return;
+    }
+
     // Welcome page: enable Pi, then enter the app.
     if (/You're set|agent ready|已就绪|智能体/.test(text()) && findButton(["添加更多智能体", "Add more agents"])) {
       findButton(["添加更多智能体", "Add more agents"]).click();
