@@ -668,6 +668,16 @@ fn bridge_script(http_base: &str, token: &str, report_port: u16, probe: bool) ->
     )
 }
 
+/// One NDJSON envelope down the pipe the backend reads with `--bootstrap-fd 0`.
+fn write_bootstrap_envelope(child: &mut Child, envelope: &serde_json::Value) -> Result<(), String> {
+    let stdin = child.stdin.as_mut().ok_or("backend stdin closed")?;
+    stdin
+        .write_all(envelope.to_string().as_bytes())
+        .and_then(|_| stdin.write_all(b"\n"))
+        .and_then(|_| stdin.flush())
+        .map_err(|e| e.to_string())
+}
+
 fn start_backend(app: &tauri::AppHandle) -> Result<(Child, String, u16, PathBuf), String> {
     let dir = backend_dir(app)?;
     let exe = dir.join("t3");
@@ -717,12 +727,13 @@ fn start_backend(app: &tauri::AppHandle) -> Result<(Child, String, u16, PathBuf)
         .map_err(|e| format!("spawn {}: {e}", exe.display()))?;
 
     {
-        let stdin = child.stdin.as_mut().ok_or("backend stdin closed")?;
-        stdin
-            .write_all(envelope.to_string().as_bytes())
-            .and_then(|_| stdin.write_all(b"\n"))
-            .and_then(|_| stdin.flush())
-            .map_err(|e| e.to_string())?;
+        if let Err(error) = write_bootstrap_envelope(&mut child, &envelope) {
+            // The child is alive and holds the port by now, so a failed write must not return with it
+            // running: the next launch would then see a foreign server on its own port.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
     }
     let _ = child.stdin.take();
 
