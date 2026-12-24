@@ -939,6 +939,42 @@ describe("ThreadTitleRegenerationService", () => {
     }),
   );
 
+  it.effect("keeps a long subject while the prefix setting stays none", () =>
+    Effect.gen(function* () {
+      const long = "r".repeat(MAX_THREAD_TITLE_SUBJECT_CODE_POINTS + 30);
+      const harness = makeHarness({
+        generateTitle: () => Effect.succeed({ title: long }),
+      });
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(seededClockMillis);
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "command:title:prefix-none-long:create",
+          thread: "thread:title:prefix-none-long",
+        });
+        yield* dispatchUserMessage({
+          command: "command:title:prefix-none-long:message",
+          threadId,
+          text: "Investigate the flaky login test",
+        });
+        const requestId = yield* armRegeneration({
+          command: "command:title:prefix-none-long:1",
+          threadId,
+        });
+
+        yield* service.execute({ threadId, requestId, kind: { type: "regenerate" } });
+
+        const projection = yield* threads.getThreadProjection(threadId);
+        assert.equal(projection.thread.title, long);
+        assert.deepInclude(projection.thread.lastTitleRegeneration, {
+          requestId,
+          status: "renamed",
+        });
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
   it.effect("keeps the title when the model returns prose instead of a subject", () =>
     Effect.gen(function* () {
       const harness = makeHarness({
