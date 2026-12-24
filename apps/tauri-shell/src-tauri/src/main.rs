@@ -17,10 +17,7 @@ const DEFAULT_PORT: u16 = 13774;
 /// ("not allowed by ACL"), so host state comes in and host actions go out over loopback HTTP.
 /// It also answers the取证 problem: WKWebView gives the host no screenshot grant and no readable
 /// title for remote URLs, but a GET from the page always arrives.
-fn spawn_reporter(port: u16, path: PathBuf, app: tauri::AppHandle) {
-    let Ok(listener) = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)) else {
-        return;
-    };
+fn spawn_reporter(listener: std::net::TcpListener, path: PathBuf, app: tauri::AppHandle) {
     let settings_path = path.with_file_name("shell-client-settings.json");
     std::thread::spawn(move || {
         let mut last = String::new();
@@ -245,6 +242,12 @@ fn shell_home(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .app_data_dir()
         .map(|dir| dir.join("t3-home"))
         .map_err(|e| e.to_string())
+}
+
+/// Whether nothing is accepting connections on a loopback port.
+fn port_is_free(port: u16) -> bool {
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_err()
 }
 
 fn shell_port() -> u16 {
@@ -669,6 +672,15 @@ fn start_backend(app: &tauri::AppHandle) -> Result<(Child, String, u16, PathBuf)
     let dir = backend_dir(app)?;
     let exe = dir.join("t3");
     let port = shell_port();
+    // Checked before the spawn, so anything answering here is definitely not this launch's backend.
+    // A leftover child from an earlier run otherwise satisfies `wait_ready`, and the page then hangs
+    // on a token exchange that foreign server was never given the seed for.
+    if !port_is_free(port) {
+        return Err(format!(
+            "127.0.0.1:{port} is already serving, so this backend could not take the port; quit the \
+             other T3 Code instance or set T3_SHELL_PORT"
+        ));
+    }
     let home = shell_home(app)?;
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
     seed_server_settings(&home);
@@ -744,6 +756,58 @@ fn shell_path() -> String {
     .join(":")
 }
 
+/// Everything between the backend spawning and the window existing, so a failure anywhere in it
+/// returns to `setup`, which stops the child: an interrupted launch must not leave a backend
+/// holding the port for the next launch to mistake for its own.
+fn boot_window(
+    handle: &tauri::AppHandle,
+    home: &Path,
+    seed: &str,
+    port: u16,
+) -> Result<(), String> {
+    let http_base = format!("http://127.0.0.1:{port}");
+    let report_port = port + 1;
+    let report_addr: SocketAddr = ([127, 0, 0, 1], report_port).into();
+    // This channel carries the client settings the page asks for at module load, so a busy port is
+    // a broken launch rather than a cosmetic loss of the boot log.
+    let Ok(listener) = std::net::TcpListener::bind(report_addr) else {
+        return Err(format!(
+            "the shell's settings channel could not bind {report_addr}; quit the other T3 Code \
+             instance or set T3_SHELL_PORT"
+        ));
+    };
+    spawn_reporter(listener, home.join("shell-boot.log"), handle.clone());
+
+    let probe = std::env::var("T3_SHELL_PROBE").is_ok();
+    if !wait_ready(port, Duration::from_secs(90)) {
+        let log = home.join("server.log");
+        return Err(format!(
+            "backend did not accept connections on {http_base}; see {}",
+            log.display()
+        ));
+    }
+
+    let window = WebviewWindowBuilder::new(
+        handle,
+        "main",
+        tauri::WebviewUrl::External(http_base.parse().unwrap()),
+    )
+    .title("T3 Code")
+    .inner_size(1440.0, 960.0)
+    .min_inner_size(900.0, 600.0)
+    .initialization_script(&bridge_script(&http_base, seed, report_port, probe))
+    .initialization_script(&pilot::script(
+        report_port,
+        std::env::var("T3_SHELL_PILOT").is_ok(),
+    ))
+    .build()
+    .map_err(|e| e.to_string())?;
+    window.set_focus().unwrap_or_default();
+
+    eprintln!("t3-shell: backend on {http_base}, home {}", home.display());
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         // A second launch must not start a second backend: it would fail on the port and on the
@@ -755,49 +819,15 @@ fn main() {
             }
         }))
         .setup(|app| {
-            let (child, seed, port, home) = start_backend(&app.handle())?;
-            app.manage(Backend {
+            let handle = app.handle().clone();
+            let (child, seed, port, home) = start_backend(&handle)?;
+            handle.manage(Backend {
                 child: Mutex::new(Some(child)),
             });
-
-            let http_base = format!("http://127.0.0.1:{port}");
-            let report_port = port + 1;
-            spawn_reporter(
-                report_port,
-                home.join("shell-boot.log"),
-                app.handle().clone(),
-            );
-            let probe = std::env::var("T3_SHELL_PROBE").is_ok();
-            if !wait_ready(port, Duration::from_secs(90)) {
-                let log = home.join("server.log");
-                return Err(format!(
-                    "backend did not accept connections on {http_base}; see {}",
-                    log.display()
-                )
-                .into());
+            if let Err(error) = boot_window(&handle, &home, &seed, port) {
+                stop_backend(&handle);
+                return Err(error.into());
             }
-
-            let window = WebviewWindowBuilder::new(
-                app,
-                "main",
-                tauri::WebviewUrl::External(http_base.parse().unwrap()),
-            )
-            .title("T3 Code")
-            .inner_size(1440.0, 960.0)
-            .min_inner_size(900.0, 600.0)
-            .initialization_script(&bridge_script(&http_base, &seed, report_port, probe))
-            .initialization_script(&pilot::script(
-                report_port,
-                std::env::var("T3_SHELL_PILOT").is_ok(),
-            ))
-            .build()
-            .map_err(|e| e.to_string())?;
-            window.set_focus().unwrap_or_default();
-
-            eprintln!(
-                "t3-shell: backend on {http_base}, home {}",
-                home.display()
-            );
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -889,5 +919,19 @@ mod tests {
         assert_eq!(settings.get("threadTitleInstructions"), None);
         assert_eq!(settings.get("threadTitlePrefix"), None);
         assert_eq!(settings["telemetryTier"], "off");
+    }
+
+    #[test]
+    fn a_port_another_process_holds_is_not_reported_as_free() {
+        let held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let held_port = held.local_addr().unwrap().port();
+        // Released here, so the free case cannot be an artefact of a port nobody ever bound.
+        let released = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        assert!(!port_is_free(held_port));
+        assert!(port_is_free(released));
     }
 }
