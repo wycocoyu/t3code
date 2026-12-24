@@ -69,8 +69,10 @@ const REGENERATE_TITLE_TIMEOUT = "60 seconds";
 const TITLE_PREFIX_SEPARATOR = " | ";
 const isTextGenerationError = Schema.is(TextGenerationError);
 const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
-// An auth, permission or quota refusal fails the same way on every attempt.
-const PROVIDER_REFUSAL = /\b(?:40[13]|forbidden|unauthori[sz]ed|quota|usage limit)\b/iu;
+// An auth, permission or quota refusal fails the same way on every attempt. Agent-backed runners
+// keep only the status number (Pi: "the model provider returned HTTP 429"), so the code must match.
+const PROVIDER_REFUSAL =
+  /\b(?:40[13]|429|forbidden|unauthori[sz]ed|quota|rate[ _-]?limit\w*|usage limit)\b/iu;
 
 const isRetryableFailure = (error: unknown) =>
   !(isTextGenerationError(error) && PROVIDER_REFUSAL.test(error.detail));

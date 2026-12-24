@@ -707,6 +707,48 @@ describe("ThreadTitleRegenerationService", () => {
     }),
   );
 
+  it.effect("stops retrying an initial title the provider refused with a status", () =>
+    Effect.gen(function* () {
+      // Agent-backed runners reduce a provider error to its HTTP status, so a quota refusal arrives
+      // as "returned HTTP 429" and must not spend the whole initial-title window on retries.
+      const cases = [
+        { detail: "Pi could not generate text: the model provider returned HTTP 429.", calls: 1 },
+        { detail: "Pi could not generate text: the model provider returned HTTP 401.", calls: 1 },
+        { detail: "Pi could not generate text: the model provider returned HTTP 403.", calls: 1 },
+        { detail: "Pi could not generate text: the model provider reported an error.", calls: 3 },
+      ];
+      for (const [index, { detail, calls }] of cases.entries()) {
+        const harness = makeHarness({
+          generateTitle: () =>
+            Effect.fail(new TextGenerationError({ operation: "generateThreadTitle", detail })),
+        });
+        const prefix = `command:title:refusal:${index}`;
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+          const threadId = yield* createThread({
+            command: `${prefix}:create`,
+            thread: `thread:title:refusal:${index}`,
+          });
+          yield* dispatchUserMessage({
+            command: `${prefix}:message`,
+            threadId,
+            text: "Fix the flaky login test",
+          });
+          const requestId = yield* armRegeneration({ command: prefix, threadId });
+          const messageId = MessageId.make(`${prefix}:message:message`);
+
+          const fiber = yield* Effect.forkChild(
+            service.execute({ threadId, requestId, kind: { type: "initial", messageId } }),
+          );
+          yield* TestClock.adjust("1 minute");
+          yield* Fiber.join(fiber);
+        }).pipe(Effect.provide(harness.layer));
+
+        assert.equal(harness.generateThreadTitle.mock.calls.length, calls, detail);
+      }
+    }),
+  );
+
   it.effect("clears the initial title marker within a minute when the provider hangs", () =>
     Effect.gen(function* () {
       // Text generation runners give up on their own only after 180 seconds.

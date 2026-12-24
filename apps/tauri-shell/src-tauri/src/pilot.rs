@@ -244,34 +244,162 @@ const PILOT_SCRIPT: &str = r##"
         [...document.querySelectorAll("[data-thread-item]")].map((e) =>
           (e.innerText || "").replace(/\s+/g, " ").slice(0, 60),
         );
-      step("01-rows", "count=" + document.querySelectorAll("[data-thread-item]").length + "|" + rows().join(" || ").slice(0, 300));
-      const row = document.querySelector("[data-thread-item]");
+      // A cold webview paints the sidebar only once the session is connected, so the fixed 2500ms
+      // boot pause counted zero rows and the pilot gave up. Poll the way a person waits for the list.
+      let row = null;
+      let rowWait = 0;
+      while (rowWait <= 30000) {
+        row = document.querySelector("[data-thread-item]");
+        if (row) break;
+        await sleep(1000);
+        rowWait += 1000;
+      }
+      step(
+        "01-rows",
+        "count=" + document.querySelectorAll("[data-thread-item]").length +
+          "|waited=" + rowWait + "|" + rows().join(" || ").slice(0, 300),
+      );
       if (!row) {
         step("02-open", "NO THREAD ROW");
         return;
       }
       const r = row.getBoundingClientRect();
+      const clicked = (row.innerText || "").replace(/\s+/g, " ").slice(0, 60);
+      const routeBefore = location.hash;
       const hit = document.elementFromPoint(r.x + Math.min(80, r.width / 2), r.y + r.height / 2) ?? row;
       hit.click();
-      await sleep(4000);
-      const box = document.querySelector('[contenteditable="true"]');
-      step("02-open", box ? "opened" : "NO COMPOSER body=" + text().slice(0, 160));
-      if (!box) return;
+      // The node that is on screen at click time is the one the old code typed into; keep it so the
+      // report can say whether the panel swap replaced it (isConnected false) or only re-used it.
+      const atClick = document.querySelector('[contenteditable="true"]');
+      const editable = () => [...document.querySelectorAll('[contenteditable="true"]')];
+      const describe = (el, i) =>
+        i + ":" + (el.getAttribute("data-testid") || el.tagName.toLowerCase()) +
+        (el.isConnected ? "" : " DETACHED") +
+        (el.closest('[data-slot="composer-shell"]') ? " in-shell" : " no-shell") +
+        (el.closest("main") ? " in-main" : " out-main") +
+        " rect=" + Math.round(el.getBoundingClientRect().y) + "," + Math.round(el.getBoundingClientRect().height) +
+        " html=" + el.outerHTML.replace(/\s+/g, " ").slice(0, 120);
+      const findSubmit = (scope) => {
+        // The send button relabels itself (queue / steer / resume) and its zh translation differs,
+        // so match its own labels first and fall back to the form's submit button.
+        const labels = /Submit message|发送消息|Queue message|加入队列|Steer message|引导当前执行|Resume thread|继续会话/i;
+        const buttons = [...(scope || document).querySelectorAll("button")];
+        return (
+          buttons.find((b) =>
+            labels.test((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")),
+          ) ||
+          buttons.find((b) => b.type === "submit") ||
+          null
+        );
+      };
+      // Opening a thread replaces the panel, so a composer captured before the swap can already be
+      // gone: execCommand then writes into a detached node and textContent stays empty. Prefer the
+      // editable that sits in the same composer-shell as the submit button, which is the thread that
+      // is actually open, rather than the first match in document order (a linked-thread pane or a
+      // leftover draft composer is editable too).
+      const pick = () => {
+        const submit = findSubmit(document);
+        const shell = submit ? submit.closest('[data-slot="composer-shell"]') : null;
+        const live = editable().filter((el) => el.isConnected);
+        const inShell = shell ? live.find((el) => el.closest('[data-slot="composer-shell"]') === shell) : null;
+        return (
+          inShell ||
+          live.find((el) => el.getAttribute("data-testid") === "composer-editor") ||
+          live[0] ||
+          null
+        );
+      };
+      let box = null;
+      let waited = 0;
+      while (waited < 15000) {
+        await sleep(500);
+        waited += 500;
+        box = pick();
+        // Boot lands on a draft composer, so an editable is present before the click has navigated.
+        // Typing there would create a new thread instead of replying, so wait for the thread route.
+        if (box && !location.hash.startsWith("#/draft/")) break;
+        box = null;
+      }
+      if (!box) {
+        step(
+          "02-open",
+          "NO COMPOSER waited=" + waited + "|count=" + editable().length +
+            "|route=" + location.hash + "|clicked=" + clicked,
+        );
+        editable().forEach((el, i) => step("02b-candidate", describe(el, i)));
+        step("02c-body", text().slice(0, 400));
+        return;
+      }
+      step(
+        "02-open",
+        "opened waited=" + waited + "|count=" + editable().length +
+          "|atClickStale=" + (atClick ? String(!atClick.isConnected) : "none") +
+          "|pickedIsAtClick=" + String(atClick === box) +
+          "|route=" + routeBefore + "->" + location.hash + "|clicked=" + clicked,
+      );
+      editable().forEach((el, i) => step("02b-candidate", describe(el, i)));
+      const value = __PROMPT__;
+      const typed = () => (box.textContent || "").trim();
       box.focus();
       box.click();
       await sleep(400);
-      document.execCommand("insertText", false, __PROMPT__);
+      document.execCommand("insertText", false, value);
       await sleep(900);
-      step("04-typed", (box.textContent || "").slice(0, 120));
-      const submit = [...document.querySelectorAll("button, [role=button]")].find((b) =>
-        /Submit message|发送/i.test((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")),
-      );
+      // Without a live caret inside the editor execCommand has no target, so drive the input event
+      // sequence the editor listens to after placing the selection at the end of the editable.
+      let path = "execCommand";
+      if (!typed()) {
+        box.focus();
+        const selection = window.getSelection();
+        if (selection) {
+          selection.removeAllRanges();
+          const range = document.createRange();
+          range.selectNodeContents(box);
+          range.collapse(false);
+          selection.addRange(range);
+        }
+        box.dispatchEvent(
+          new InputEvent("beforeinput", { inputType: "insertText", data: value, bubbles: true, cancelable: true }),
+        );
+        box.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: value, bubbles: true }));
+        await sleep(900);
+        path = typed() ? "input-events" : "empty";
+      }
+      step("03-path", path + "|len=" + typed().length);
+      step("04-typed", typed().slice(0, 120));
+      const shell = box.closest('[data-slot="composer-shell"]') || document;
+      const submit = findSubmit(shell) || findSubmit(document);
+      const dumpButtons = () =>
+        [...shell.querySelectorAll("button")]
+          .map((b) =>
+            ((b.getAttribute("aria-label") || b.textContent || "?").trim().slice(0, 22)) +
+            (b.disabled ? "(disabled)" : "") +
+            (b.type === "submit" ? "(submit)" : ""),
+          )
+          .join(",")
+          .slice(0, 400);
       if (!submit) {
-        step("05-submitted", "MISSING");
+        step("05-submitted", "MISSING buttons=" + dumpButtons());
+        return;
+      }
+      if (!typed()) {
+        step("05-submitted", "SKIPPED-EMPTY");
+        return;
+      }
+      if (submit.disabled) {
+        step(
+          "05-submitted",
+          "DISABLED:" + (submit.getAttribute("aria-label") || submit.textContent || "").trim().slice(0, 30) +
+            "|buttons=" + dumpButtons(),
+        );
         return;
       }
       submit.click();
-      step("05-submitted", "clicked");
+      step(
+        "05-submitted",
+        "clicked:" + (submit.getAttribute("aria-label") || submit.textContent || "").trim().slice(0, 20) +
+          "|path=" + path + "|text=" + typed().slice(0, 40),
+      );
       // Watch that thread's row for a rename, so a stable title and a drifted one both show up.
       const begin = Date.now();
       let seen = "";
