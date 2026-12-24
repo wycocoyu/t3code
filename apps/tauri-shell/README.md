@@ -225,7 +225,10 @@ TAURI_CONFIG='{"identifier":"dev.t3code.shellverify"}' cargo build
 里，所以那种行会报 `reason=tooltip-only`，这不是翻译缺失；`04-proposal :: NONE` 只说明 180 秒内
 没有提案落地（提案要等某条会话跑完一轮才触发），不是 UI 没渲染。
 其五，Base UI 不吃合成 `contextmenu`，所以 `05-menu` 只是情报；accept 直接点提案自己的按钮
-（`06-accepted`），`06b-after` 给出分组数与提案是否消失，那才是 accept 走通的证据。
+（`06-accepted`）。`06b-after` 会轮询到多 15 秒，报 `groupedRows=|headings=|proposal=|waited=|rows=`：
+成员行带 `data-sidebar-parent="group:…"`，而分组标题行带 `data-sidebar-row="group:…"`，
+无项目分区里可能只出现前者，别拿 `headings=0` 当作 accept 失败，真正的证据是
+`groupedRows>0` 且 `proposal=gone`。
 
 ## 九、当前边界
 
