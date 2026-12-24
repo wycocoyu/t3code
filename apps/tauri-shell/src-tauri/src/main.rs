@@ -1,7 +1,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command as OsCommand, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -103,6 +103,95 @@ fn spawn_reporter(port: u16, path: PathBuf, app: tauri::AppHandle) {
 /// Local-first defaults for a personal build: Chinese UI, and the first-run wizard skipped.
 const SEED_SETTINGS: &str = r#"{"language":"zh","onboardingCompletedAt":"2020-01-01T00:00:00.000Z","githubStarPromptDismissed":true}"#;
 
+/// Server settings a fresh install starts with, so the thread-naming rule ships inside the app
+/// rather than being pasted by hand. `threadTitleInstructions` is upstream's own setting
+/// (`packages/contracts/src/settings.ts`); `threadTitlePrefix` is written as a plain value and is
+/// read by whichever build defines the setting.
+const SEED_SERVER_SETTINGS: &[(&str, &str)] = &[
+    (
+        "threadTitleInstructions",
+        "Write only the subject of the thread. No date, no category, no vertical bar, no prefix, no suffix. Keep the one detail that would make a similar title wrong.",
+    ),
+    ("threadTitlePrefix", "mmdd"),
+];
+
+/// Lays the seed into the file the backend reads on boot: `<home>/userdata/settings.json`, the
+/// path `apps/server/src/config.ts` derives from the `t3Home` this shell passes in the envelope.
+/// Idempotent in both directions: a key already in the file is the owner's value and is never
+/// replaced, and a key this shell already wrote is never written again, because the server strips
+/// a setting that equals its default, so a cleared rule would otherwise come back on next launch.
+/// An existing file that does not parse is left exactly as it is: the server keeps such a file for
+/// the owner to repair, and overwriting it would destroy what they wrote.
+fn seed_server_settings(home: &Path) {
+    let settings_path = home.join("userdata").join("settings.json");
+    let mut stored: Option<serde_json::Map<String, serde_json::Value>> =
+        match std::fs::read_to_string(&settings_path) {
+            Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+                Ok(serde_json::Value::Object(values)) => Some(values),
+                _ => return,
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return,
+        };
+    let marker_path = home.join("shell-title-seed.json");
+    let mut handled: Vec<String> = std::fs::read_to_string(&marker_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|value| {
+            value.get("keys")?.as_array().map(|keys| {
+                keys.iter()
+                    .filter_map(|key| key.as_str().map(str::to_string))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+
+    let mut wrote = false;
+    let mut marker_changed = false;
+    for (key, value) in SEED_SERVER_SETTINGS {
+        if handled.iter().any(|seeded| seeded == key) {
+            continue;
+        }
+        let map = stored.get_or_insert_with(serde_json::Map::new);
+        if !map.contains_key(*key) {
+            map.insert((*key).to_string(), serde_json::Value::String(value.to_string()));
+            wrote = true;
+        }
+        handled.push((*key).to_string());
+        marker_changed = true;
+    }
+    if !wrote && !marker_changed {
+        return;
+    }
+    let body = match stored.as_ref() {
+        Some(map) => serde_json::Value::Object(map.clone()),
+        None => return,
+    };
+    let Ok(bytes) = serde_json::to_vec_pretty(&body) else {
+        return;
+    };
+    if wrote && write_atomically(&settings_path, &bytes).is_err() {
+        return;
+    }
+    let marker = json!({ "keys": handled }).to_string();
+    let _ = write_atomically(&marker_path, marker.as_bytes());
+}
+
+/// Written beside the target and renamed onto it, so a kill mid-write cannot leave half a
+/// settings file that the server would read as unparseable and run the whole app on defaults.
+fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = path.parent().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    std::fs::create_dir_all(dir)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?
+        .to_string_lossy()
+        .to_string();
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
 const CORS: &str = "Access-Control-Allow-Origin: *";
 
 fn content_length(head: &str) -> Option<usize> {
@@ -139,6 +228,20 @@ fn stop_backend(app: &tauri::AppHandle) {
     }
 }
 
+/// `T3_SHELL_HOME` moves the whole data directory, which is the only way to try a build against a
+/// throwaway home instead of the one the installed app already owns.
+fn shell_home(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if let Ok(value) = std::env::var("T3_SHELL_HOME") {
+        if !value.trim().is_empty() {
+            return Ok(PathBuf::from(value));
+        }
+    }
+    app.path()
+        .app_data_dir()
+        .map(|dir| dir.join("t3-home"))
+        .map_err(|e| e.to_string())
+}
+
 fn shell_port() -> u16 {
     std::env::var("T3_SHELL_PORT")
         .ok()
@@ -162,19 +265,26 @@ fn random_hex(len: usize) -> String {
         .collect()
 }
 
+/// The bundled tree wins; a bare `cargo run` binary has no bundle to sit in, so it falls back to
+/// the untracked `src-tauri/backend/` the assembly script produces.
 fn backend_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let root = app.path().resource_dir().map_err(|e| e.to_string())?;
-    let dir = root.join("backend");
-    if dir.join("t3").exists() {
-        Ok(dir)
-    } else {
-        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("backend");
-        if dev.join("t3").exists() {
-            Ok(dev)
-        } else {
-            Err(format!("bundled backend not found under {}", dir.display()))
+    let mut searched = Vec::new();
+    if let Ok(root) = app.path().resource_dir() {
+        let dir = root.join("backend");
+        if dir.join("t3").exists() {
+            return Ok(dir);
         }
+        searched.push(dir.display().to_string());
     }
+    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("backend");
+    if dev.join("t3").exists() {
+        return Ok(dev);
+    }
+    searched.push(dev.display().to_string());
+    Err(format!(
+        "bundled backend not found; looked in {}",
+        searched.join(", ")
+    ))
 }
 
 /// `desktopBridge` contract (packages/contracts/src/ipc.ts). Only the fields the
@@ -554,12 +664,9 @@ fn start_backend(app: &tauri::AppHandle) -> Result<(Child, String, u16, PathBuf)
     let dir = backend_dir(app)?;
     let exe = dir.join("t3");
     let port = shell_port();
-    let home = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("t3-home");
+    let home = shell_home(app)?;
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    seed_server_settings(&home);
     let log_path = home.join("server.log");
     let log = OpenOptions::new()
         .create(true)
@@ -704,4 +811,78 @@ fn main() {
                 stop_backend(app_handle);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch_home(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("t3-shell-seed-{}", tag));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch home");
+        dir
+    }
+
+    fn settings_file(home: &Path) -> PathBuf {
+        home.join("userdata").join("settings.json")
+    }
+
+    fn read_settings(home: &Path) -> serde_json::Value {
+        let raw = std::fs::read_to_string(settings_file(home)).expect("seeded settings file");
+        serde_json::from_str(&raw).expect("seeded settings parse as json")
+    }
+
+    #[test]
+    fn a_fresh_home_boots_with_the_title_rule() {
+        let home = scratch_home("absent");
+        seed_server_settings(&home);
+        let settings = read_settings(&home);
+        assert_eq!(settings["threadTitlePrefix"], "mmdd");
+        let instructions = settings["threadTitleInstructions"].as_str().unwrap();
+        assert!(instructions.contains("No date") && instructions.contains("no vertical bar"));
+
+        let before = std::fs::read(settings_file(&home)).unwrap();
+        seed_server_settings(&home);
+        assert_eq!(before, std::fs::read(settings_file(&home)).unwrap());
+    }
+
+    #[test]
+    fn a_value_the_owner_changed_is_never_replaced() {
+        let home = scratch_home("owned");
+        std::fs::create_dir_all(home.join("userdata")).unwrap();
+        std::fs::write(
+            settings_file(&home),
+            "{\"threadTitleInstructions\":\"\",\"telemetryTier\":\"off\"}\n",
+        )
+        .unwrap();
+        seed_server_settings(&home);
+        let settings = read_settings(&home);
+        assert_eq!(settings["threadTitleInstructions"], "");
+        assert_eq!(settings["telemetryTier"], "off");
+        assert_eq!(settings["threadTitlePrefix"], "mmdd");
+    }
+
+    #[test]
+    fn an_unparseable_file_is_left_byte_for_byte() {
+        let home = scratch_home("broken");
+        std::fs::create_dir_all(home.join("userdata")).unwrap();
+        let raw = "{\"threadTitleInstructions\": oops".to_string();
+        std::fs::write(settings_file(&home), &raw).unwrap();
+        seed_server_settings(&home);
+        assert_eq!(std::fs::read_to_string(settings_file(&home)).unwrap(), raw);
+    }
+
+    #[test]
+    fn a_rule_the_owner_cleared_stays_cleared_on_the_next_launch() {
+        let home = scratch_home("cleared");
+        seed_server_settings(&home);
+        // Clearing the rule puts it back on its default, which the server then strips from the file.
+        std::fs::write(settings_file(&home), "{\"telemetryTier\":\"off\"}\n").unwrap();
+        seed_server_settings(&home);
+        let settings = read_settings(&home);
+        assert_eq!(settings.get("threadTitleInstructions"), None);
+        assert_eq!(settings.get("threadTitlePrefix"), None);
+        assert_eq!(settings["telemetryTier"], "off");
+    }
 }

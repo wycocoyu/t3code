@@ -176,6 +176,44 @@ const PILOT_SCRIPT: &str = r##"
       return;
     }
 
+    if (MODE === "titles") {
+      // Effective title settings, read out of the real settings UI: the rule lives in a collapsed
+      // "Advanced" fold on the threads page, so the fold has to be opened the way a person would.
+      location.hash = "#/settings/threads";
+      await sleep(4000);
+      const field = () =>
+        [...document.querySelectorAll("textarea")].find((el) =>
+          /title|标题/i.test(el.getAttribute("aria-label") || ""),
+        );
+      let area = field();
+      if (!area) {
+        const folds = [...document.querySelectorAll("button")].filter((b) =>
+          /advanced|高级/i.test((b.textContent || "").trim()),
+        );
+        step("01-folds", "count=" + folds.length + "|page=" + text().slice(0, 160));
+        for (const fold of folds) {
+          fold.click();
+          await sleep(1500);
+          if (field()) break;
+        }
+        area = field();
+      }
+      step("02-instructions", area ? "found:" + (area.value || "").slice(0, 400) : "NO TEXTAREA");
+      const row = area ? area.closest("[data-slot=settings-row]") : null;
+      const reset = row
+        ? [...row.querySelectorAll("button")].some((b) =>
+            /reset|重置/i.test((b.getAttribute("aria-label") || b.textContent || "")),
+          )
+        : false;
+      step("03-nondefault", String(reset) + "|row=" + (row ? (row.innerText || "").replace(/\s+/g, " ").slice(0, 160) : "NO ROW"));
+      const prefix = [...document.querySelectorAll("[role=combobox], select, [role=radiogroup] button, button")]
+        .map((el) => (el.textContent || el.value || "").trim().slice(0, 30))
+        .filter((label) => /mmdd|前缀|prefix|month/i.test(label))
+        .slice(0, 6);
+      step("04-prefix", prefix.join(" | ") || "NO PREFIX CONTROL");
+      return;
+    }
+
     // Welcome page: enable Pi, then enter the app.
     if (/You're set|agent ready|已就绪|智能体/.test(text()) && findButton(["添加更多智能体", "Add more agents"])) {
       findButton(["添加更多智能体", "Add more agents"]).click();
