@@ -372,11 +372,22 @@ const PILOT_SCRIPT: &str = r##"
       );
       if (!accept || accept.disabled) return;
       accept.click();
-      await sleep(5000);
+      // Poll for the result rather than sampling once: the shell repaints the list when the group
+      // lands, and member rows carry `data-sidebar-parent="group:…"` even where no heading shows.
+      const groupedCount = () =>
+        document.querySelectorAll('[data-sidebar-parent^="group:"]').length;
+      const headingCount = () => document.querySelectorAll('[data-sidebar-row^="group:"]').length;
+      let settleMs = 0;
+      while (settleMs < 15000 && (groupedCount() === 0 || note() !== null)) {
+        await sleep(1000);
+        settleMs += 1000;
+      }
       step(
         "06b-after",
-        "groups=" + document.querySelectorAll('[data-sidebar-row^="group:"]').length +
+        "groupedRows=" + groupedCount() +
+          "|headings=" + headingCount() +
           "|proposal=" + (note() ? "STILL THERE" : "gone") +
+          "|waited=" + settleMs +
           "|rows=" + rows().length,
       );
       return;
