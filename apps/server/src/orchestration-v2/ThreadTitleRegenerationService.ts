@@ -77,13 +77,17 @@ const PROVIDER_REFUSAL =
 const isRetryableFailure = (error: unknown) =>
   !(isTextGenerationError(error) && PROVIDER_REFUSAL.test(error.detail));
 
-function failureMessage(cause: Cause.Cause<unknown>): string {
+function failureMessage(cause: Cause.Cause<unknown>, attempted?: string): string {
   const error = Cause.squash(cause);
   const output = isTextGenerationError(error) ? error.detail.trimEnd() : "";
   if (output.length === 0) return "Title generation failed.";
   const detail = output.slice(output.lastIndexOf("\n") + 1).trimStart();
-  if (detail.length <= MAX_FAILURE_MESSAGE_LENGTH) return detail;
-  return `${graphemePrefix(detail, MAX_FAILURE_MESSAGE_LENGTH - 1)}…`;
+  // A fallback selection answers, so naming only it would blame the model the user chose. The
+  // instance id and slug are the shortest thing that turns "Timed out after 45 seconds" into a
+  // setting the reader can change.
+  const suffix = attempted === undefined ? "" : ` (${attempted})`;
+  if (detail.length + suffix.length <= MAX_FAILURE_MESSAGE_LENGTH) return `${detail}${suffix}`;
+  return `${graphemePrefix(detail, MAX_FAILURE_MESSAGE_LENGTH - 1 - suffix.length)}…${suffix}`;
 }
 
 /** `MMDD` from the thread's creation date, as the server's calendar sees it. */
@@ -172,6 +176,7 @@ const make = Effect.gen(function* () {
   const execute: ThreadTitleRegenerationService["Service"]["execute"] = Effect.fn(
     "ThreadTitleRegenerationService.execute",
   )(function* (input) {
+    let attemptedSelection: string | undefined;
     const outcome: Outcome | { readonly status: "stale" } = yield* Effect.gen(function* () {
       const projection = yield* threads.getThreadRecords(
         input.threadId,
@@ -238,6 +243,7 @@ const make = Effect.gen(function* () {
       const worktreeExists =
         worktreePath !== null &&
         (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)));
+      attemptedSelection = `${settings.textGenerationModelSelection.instanceId} / ${settings.textGenerationModelSelection.model}`;
       const result = yield* textGeneration.generateThreadTitle({
         cwd: worktreeExists ? worktreePath : project.value.workspaceRoot,
         message: context.message,
@@ -293,7 +299,12 @@ const make = Effect.gen(function* () {
               threadId: input.threadId,
               requestId: input.requestId,
               cause,
-            }).pipe(Effect.as({ status: "failed" as const, message: failureMessage(cause) })),
+            }).pipe(
+              Effect.as({
+                status: "failed" as const,
+                message: failureMessage(cause, attemptedSelection),
+              }),
+            ),
       ),
     );
 

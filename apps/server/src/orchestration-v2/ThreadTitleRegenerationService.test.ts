@@ -665,8 +665,45 @@ describe("ThreadTitleRegenerationService", () => {
         assert.deepInclude(projection.thread.lastTitleRegeneration, {
           requestId,
           status: "failed",
-          message: "model unavailable",
+          message: "model unavailable (codex / gpt-6-luna)",
         });
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("keeps the model behind a failure when the reason has to be clipped", () =>
+    Effect.gen(function* () {
+      // The suffix is the actionable part, so it survives truncation of a long provider detail.
+      const harness = makeHarness({
+        generateTitle: () =>
+          Effect.fail(
+            new TextGenerationError({
+              operation: "generateThreadTitle",
+              detail: `provider said: ${"x".repeat(400)}`,
+            }),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const titleRegeneration = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "command:title:clip:create",
+          thread: "thread:title:clip",
+        });
+        yield* dispatchUserMessage({
+          command: "command:title:clip:message",
+          threadId,
+          text: "Some conversation",
+        });
+        const requestId = yield* armRegeneration({ command: "command:title:clip:1", threadId });
+
+        yield* titleRegeneration.execute({ threadId, requestId, kind: { type: "regenerate" } });
+
+        const projection = yield* threads.getThreadProjection(threadId);
+        const message = projection.thread.lastTitleRegeneration?.message ?? "";
+        assert.isTrue(message.endsWith(" (codex / gpt-6-luna)"), message.slice(-40));
+        assert.equal(message.length, 300);
+        assert.equal(projection.thread.lastTitleRegeneration?.requestId === requestId, true);
       }).pipe(Effect.provide(harness.layer));
     }),
   );
@@ -1220,7 +1257,7 @@ describe("ThreadTitleRegenerationService", () => {
         assert.deepInclude(projection.thread.lastTitleRegeneration, {
           requestId,
           status: "failed",
-          message: "Timed out after 60 seconds.",
+          message: "Timed out after 60 seconds. (codex / gpt-6-luna)",
         });
       }).pipe(Effect.provide(harness.layer));
     }),
