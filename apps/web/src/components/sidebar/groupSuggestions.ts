@@ -13,26 +13,30 @@ export interface GroupSuggestionAffordance {
 }
 
 /**
- * Picks one row per proposal: the row the user is looking at when it carries the proposal, and
- * otherwise the first listed row that does. `orderedKeys` is the sidebar's visible order, so a
- * proposal whose rows are all hidden by a collapsed group simply goes unhosted.
+ * Picks one row per proposal: the focused row when it carries one, else the first listed row that
+ * does. `rows` is a map rather than a callback, so the caller's render can be memoized.
  */
 export function groupSuggestionAffordances(input: {
   readonly orderedKeys: readonly string[];
-  readonly suggestionOf: (key: string) => ThreadGroupSuggestion | null | undefined;
+  readonly rows: ReadonlyMap<
+    string,
+    { readonly groupSuggestion?: ThreadGroupSuggestion | null | undefined }
+  >;
   readonly focusedKey: string | null;
 }): ReadonlyMap<string, GroupSuggestionAffordance> {
-  const bySuggestion = new Map<string, { readonly first: string; readonly carriers: string[] }>();
+  const bySuggestion = new Map<
+    string,
+    { readonly suggestion: ThreadGroupSuggestion; readonly first: string; carriers: string[] }
+  >();
   for (const key of input.orderedKeys) {
-    const suggestion = input.suggestionOf(key);
+    const suggestion = input.rows.get(key)?.groupSuggestion;
     if (!suggestion) continue;
     const seen = bySuggestion.get(suggestion.id);
     if (seen) seen.carriers.push(key);
-    else bySuggestion.set(suggestion.id, { first: key, carriers: [key] });
+    else bySuggestion.set(suggestion.id, { suggestion, first: key, carriers: [key] });
   }
   const hosts = new Map<string, GroupSuggestionAffordance>();
-  for (const { first, carriers } of bySuggestion.values()) {
-    const suggestion = input.suggestionOf(first)!;
+  for (const { suggestion, first, carriers } of bySuggestion.values()) {
     const host =
       input.focusedKey !== null && carriers.includes(input.focusedKey) ? input.focusedKey : first;
     hosts.set(host, {

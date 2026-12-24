@@ -17,17 +17,15 @@ const suggestion = (
   ...overrides,
 });
 
-const rowsCarrying = (entries: ReadonlyArray<readonly [string, ThreadGroupSuggestion | null]>) => {
-  const byKey = new Map(entries);
-  return (key: string) => byKey.get(key) ?? null;
-};
+const rowsCarrying = (entries: ReadonlyArray<readonly [string, ThreadGroupSuggestion | null]>) =>
+  new Map(entries.map(([key, value]) => [key, { groupSuggestion: value }]));
 
 describe("groupSuggestionAffordances", () => {
   it("writes one proposal to one row however many members it names", () => {
     const shared = suggestion("a", ["t1", "t2", "t3"]);
     const hosts = groupSuggestionAffordances({
       orderedKeys: ["k1", "k2", "k3"],
-      suggestionOf: rowsCarrying([
+      rows: rowsCarrying([
         ["k1", shared],
         ["k2", shared],
         ["k3", shared],
@@ -43,7 +41,7 @@ describe("groupSuggestionAffordances", () => {
     const shared = suggestion("a", ["t1", "t2"]);
     const hosts = groupSuggestionAffordances({
       orderedKeys: ["k1", "k2", "k3"],
-      suggestionOf: rowsCarrying([
+      rows: rowsCarrying([
         ["k1", shared],
         ["k2", shared],
       ]),
@@ -56,7 +54,7 @@ describe("groupSuggestionAffordances", () => {
     const shared = suggestion("a", ["t1", "t2", "t3", "t4"]);
     const hosts = groupSuggestionAffordances({
       orderedKeys: ["k1", "k2"],
-      suggestionOf: rowsCarrying([
+      rows: rowsCarrying([
         ["k1", shared],
         ["k2", shared],
       ]),
@@ -70,7 +68,7 @@ describe("groupSuggestionAffordances", () => {
   it("keeps separate proposals separate and leaves unproposed rows alone", () => {
     const hosts = groupSuggestionAffordances({
       orderedKeys: ["k1", "k2", "k3"],
-      suggestionOf: rowsCarrying([
+      rows: rowsCarrying([
         ["k1", suggestion("a", ["t1", "t2"])],
         ["k2", suggestion("b", ["t3", "t4"])],
         ["k3", null],
@@ -86,7 +84,10 @@ describe("groupSuggestionAffordances", () => {
   it("lists nothing when no row carries a proposal", () => {
     const hosts = groupSuggestionAffordances({
       orderedKeys: ["k1", "k2"],
-      suggestionOf: () => null,
+      rows: rowsCarrying([
+        ["k1", null],
+        ["k2", null],
+      ]),
       focusedKey: "k1",
     });
     expect(hosts.size).toBe(0);

@@ -1554,7 +1554,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // thread's row speaks for it when it is one of them.
   const groupSuggestionHosts = groupSuggestionAffordances({
     orderedKeys: orderedThreadKeys,
-    suggestionOf: (key) => threadByKey.get(key)?.groupSuggestion,
+    rows: threadByKey,
     focusedKey: routeRowThreadKey,
   });
   const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
