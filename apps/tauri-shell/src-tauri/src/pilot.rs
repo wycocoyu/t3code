@@ -322,9 +322,27 @@ const PILOT_SCRIPT: &str = r##"
         if (found) break;
         await sleep(3000);
       }
+      // Report the parts separately: a one-line row's own text shows only the counts, because the
+      // group name lives in the button and its reason is tooltip-only there. `reason=tooltip-only`
+      // is therefore the compact variant, not a missing translation.
+      const labelOf = (el) => (el ? (el.textContent || "").replace(/\s+/g, " ").trim() : "");
+      const reasonEl = found ? found.querySelector("span[dir]") : null;
+      const nameOf = labelOf(found && found.querySelector("button"));
+      const counts = found
+        ? [...found.querySelectorAll("span")]
+            .filter((el) => el !== reasonEl)
+            .map(labelOf)
+            .filter(Boolean)
+            .slice(0, 4)
+            .join(",")
+        : "";
       step(
         "04-proposal",
-        found ? "found:" + (found.innerText || "").replace(/\s+/g, " ").trim().slice(0, 220) : "NONE",
+        found
+          ? "found name=" + nameOf.slice(0, 60) +
+            "|counts=" + counts.slice(0, 60) +
+            "|reason=" + (reasonEl ? labelOf(reasonEl).slice(0, 140) : "tooltip-only")
+          : "NONE",
       );
       if (!found) return;
 
@@ -341,14 +359,18 @@ const PILOT_SCRIPT: &str = r##"
           .filter(Boolean);
       step("05-menu", menuItems().join(" | ").slice(0, 400));
 
-      // Match the entry against the chip's own text rather than a word list, so it still lands in
-      // whichever language the shell boots in.
-      const wanted = (found.querySelector("button")?.textContent || "").trim().slice(0, 24);
-      const accept = [...document.querySelectorAll('[role="menuitem"]')].find((m) =>
-        wanted ? (m.textContent || "").includes(wanted) : /Group as|归入/i.test(m.textContent || ""),
+      // Base UI will not open its menu from a synthetic contextmenu, so `05-menu` is only a report.
+      // Accepting uses the affordance's own button, which is also the shorter path a user takes.
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await sleep(600);
+      const accept = found.querySelector("button");
+      step(
+        "06-accepted",
+        accept
+          ? "clicking:" + labelOf(accept).slice(0, 48) + (accept.disabled ? "(disabled)" : "")
+          : "NO BUTTON|name=" + nameOf.slice(0, 40),
       );
-      step("06-accepted", accept ? "clicking:" + (accept.textContent || "").trim().slice(0, 48) : "NO ACCEPT ENTRY|wanted=" + wanted);
-      if (!accept) return;
+      if (!accept || accept.disabled) return;
       accept.click();
       await sleep(5000);
       step(
