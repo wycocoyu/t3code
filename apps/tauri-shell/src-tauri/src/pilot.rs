@@ -180,24 +180,30 @@ const PILOT_SCRIPT: &str = r##"
       // Effective title settings, read out of the real settings UI: the rule lives in a collapsed
       // "Advanced" fold on the threads page, so the fold has to be opened the way a person would.
       location.hash = "#/settings/threads";
-      await sleep(4000);
       const field = () =>
         [...document.querySelectorAll("textarea")].find((el) =>
           /title|标题/i.test(el.getAttribute("aria-label") || ""),
         );
-      let area = field();
-      if (!area) {
-        const folds = [...document.querySelectorAll("button")].filter((b) =>
+      // The settings route mounts after boot, so a fixed sleep raced it and answered NO TEXTAREA on
+      // a warm app. Poll the way a person waits for the page, then open the fold the row hides behind.
+      let area = null;
+      let folds = 0;
+      for (let i = 0; i < 15; i++) {
+        await sleep(2000);
+        area = field();
+        if (area) break;
+        const found = [...document.querySelectorAll("button")].filter((b) =>
           /advanced|高级/i.test((b.textContent || "").trim()),
         );
-        step("01-folds", "count=" + folds.length + "|page=" + text().slice(0, 160));
-        for (const fold of folds) {
-          fold.click();
-          await sleep(1500);
-          if (field()) break;
+        folds = found.length;
+        if (i === 3) {
+          for (const fold of found) fold.click();
         }
-        area = field();
       }
+      step(
+        "01-folds",
+        "folds=" + folds + "|found=" + Boolean(area) + "|page=" + text().slice(0, 120),
+      );
       step("02-instructions", area ? "found:" + (area.value || "").slice(0, 400) : "NO TEXTAREA");
       const row = area ? area.closest("[data-slot=settings-row]") : null;
       const reset = row
@@ -228,6 +234,56 @@ const PILOT_SCRIPT: &str = r##"
           )
         : false;
       step("05-prefix-nondefault", String(lreset) + "|rows=" + seen.join(",").slice(0, 200));
+      return;
+    }
+
+    if (MODE === "reply") {
+      // Send into an EXISTING thread. The thread mode always lands on the new-session composer, so
+      // this opens the first sidebar thread first and then writes into that thread's own composer.
+      const rows = () =>
+        [...document.querySelectorAll("[data-thread-item]")].map((e) =>
+          (e.innerText || "").replace(/\s+/g, " ").slice(0, 60),
+        );
+      step("01-rows", "count=" + document.querySelectorAll("[data-thread-item]").length + "|" + rows().join(" || ").slice(0, 300));
+      const row = document.querySelector("[data-thread-item]");
+      if (!row) {
+        step("02-open", "NO THREAD ROW");
+        return;
+      }
+      const r = row.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + Math.min(80, r.width / 2), r.y + r.height / 2) ?? row;
+      hit.click();
+      await sleep(4000);
+      const box = document.querySelector('[contenteditable="true"]');
+      step("02-open", box ? "opened" : "NO COMPOSER body=" + text().slice(0, 160));
+      if (!box) return;
+      box.focus();
+      box.click();
+      await sleep(400);
+      document.execCommand("insertText", false, __PROMPT__);
+      await sleep(900);
+      step("04-typed", (box.textContent || "").slice(0, 120));
+      const submit = [...document.querySelectorAll("button, [role=button]")].find((b) =>
+        /Submit message|发送/i.test((b.getAttribute("aria-label") || "") + " " + (b.textContent || "")),
+      );
+      if (!submit) {
+        step("05-submitted", "MISSING");
+        return;
+      }
+      submit.click();
+      step("05-submitted", "clicked");
+      // Watch that thread's row for a rename, so a stable title and a drifted one both show up.
+      const begin = Date.now();
+      let seen = "";
+      while (Date.now() - begin < 150000) {
+        await sleep(6000);
+        const mark = (rows()[0] || "NO ROW") + "#" + (/已搞定|工作了/.test(text()) ? "done" : "running");
+        if (mark !== seen) {
+          seen = mark;
+          step("06-watch", mark);
+        }
+      }
+      step("07-final", rows().join(" || ").slice(0, 300));
       return;
     }
 

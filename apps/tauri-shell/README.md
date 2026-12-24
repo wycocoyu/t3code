@@ -199,6 +199,7 @@ TAURI_CONFIG='{"identifier":"dev.t3code.shellverify"}' cargo build
 | `providers`      | 欢迎页「添加更多智能体」里启用 Pi                                                          |
 | `features`       | 顶层分组入口与 Labs 的实时改名开关                                                         |
 | `titles`         | 种子是否真生效：Threads → Advanced 读标题指令与 Reset，Labs 读「会话标题日期」下拉当前选项 |
+| `reply`          | 先点开侧栏已有会话，再往该会话自己的输入框发一条，观察标题会不会重命名或出现双盖章         |
 
 ## 九、当前边界
 
