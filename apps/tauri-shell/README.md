@@ -9,13 +9,13 @@
 T3 的官方桌面端把 Electron 当宿主，但它与前端的契约只有一个 `window.desktopBridge`
 （定义见 `packages/contracts/src/ipc.ts`）。本地首屏路径真正读取的字段只有 5 个：
 
-| 字段 | 壳侧实现 | 凭据 |
-| :--- | :--- | :--- |
-| `getLocalEnvironmentBootstraps` | 返回 `{id:"primary", httpBaseUrl, wsBaseUrl, bootstrapToken}` | `apps/web/src/connection/desktopLocal.ts` |
-| `getLocalEnvironmentBearerToken` | 拿 seed 去 `POST /oauth/token` 换 bearer | `apps/desktop/src/backend/DesktopLocalEnvironmentAuth.ts` |
-| `getLocalEnvironmentEnabled` | `true` | 同上 |
-| `getClientPlatform` | `"macos"` | 平台分支 |
-| `getSystemLocale` / `getPreferredSystemLanguages` | 转发 `navigator` | i18n 初始化 |
+| 字段                                              | 壳侧实现                                                      | 凭据                                                      |
+| :------------------------------------------------ | :------------------------------------------------------------ | :-------------------------------------------------------- |
+| `getLocalEnvironmentBootstraps`                   | 返回 `{id:"primary", httpBaseUrl, wsBaseUrl, bootstrapToken}` | `apps/web/src/connection/desktopLocal.ts`                 |
+| `getLocalEnvironmentBearerToken`                  | 拿 seed 去 `POST /oauth/token` 换 bearer                      | `apps/desktop/src/backend/DesktopLocalEnvironmentAuth.ts` |
+| `getLocalEnvironmentEnabled`                      | `true`                                                        | 同上                                                      |
+| `getClientPlatform`                               | `"macos"`                                                     | 平台分支                                                  |
+| `getSystemLocale` / `getPreferredSystemLanguages` | 转发 `navigator`                                              | i18n 初始化                                               |
 
 SnapShot、SSH、音频、角标等一律给惰性桩：桌面端自己的特性探测就会关掉它们，
 与浏览器里的表现一致。
@@ -33,7 +33,11 @@ SnapShot、SSH、音频、角标等一律给惰性桩：桌面端自己的特性
 
 本目录刻意**不放 `package.json`**：`pnpm-workspace.yaml` 按 `apps/*` 收集包，多一个无锁条目的包会让其他人 `--frozen-lockfile` 失败。壳只用 cargo 构建。
 
-壳依赖 `src-tauri/backend/` 这棵树，它由上游脚本产出，**不入库**（见 `.gitignore`）：
+壳依赖 `src-tauri/backend/` 这棵树，它由上游脚本产出，**不入库**（见 `.gitignore`）。
+没有这棵树时 `cargo build` 直接失败（`tauri-build` 会校验 `bundle.resources`，报
+`resource path backend doesn't exist`）；只想跑 `cargo test` / `check-bridge.mjs` 时，
+指向一份已装后端的软链即可：
+`ln -sfn "/Applications/T3 Code.app/Contents/Resources/backend" apps/tauri-shell/src-tauri/backend`。
 
 ```sh
 export PATH="$HOME/.local/node-v26.15.1-darwin-arm64/bin:$PATH"
@@ -79,11 +83,14 @@ iconutil -c icns /tmp/iconset -o icons/icon.icns
 
 ## 五、可调项
 
-| 变量 | 默认 | 作用 |
-| :--- | :--- | :--- |
-| `T3_SHELL_PORT` | `13774` | 后端监听端口，需与 `tauri.conf.json` 窗口地址、`capabilities/default.json` 的 remote 白名单一致 |
-| `T3CODE_HOME` | `~/Library/Application Support/dev.t3code.shell/t3-home` | 数据目录；刻意与开发者模式分离，避免与 `scripts/dev-runner.ts` 抢 `server-owner.sqlite` 所有权锁 |
+| 变量            | 默认    | 作用                                                                                              |
+| :-------------- | :------ | :------------------------------------------------------------------------------------------------ |
+| `T3_SHELL_PORT` | `13774` | 后端监听端口，需与 `tauri.conf.json` 窗口地址、`capabilities/default.json` 的 remote 白名单一致   |
+| `T3_SHELL_HOME` | 未设    | 覆盖整个数据目录（默认为 `app_data_dir/t3-home`）；验收新装行为时指向一次性目录，绝不指向真实目录 |
 
+壳自己把 `T3CODE_HOME` 导出给子进程，值就是上面解析出的数据目录，它不是输入项。
+
+数据目录刻意与开发者模式分离，避免与 `scripts/dev-runner.ts` 抢 `server-owner.sqlite` 所有权锁。
 后端日志写在该目录下的 `server.log`。
 
 ## 六、壳与页面之间的唯一通道：loopback HTTP
@@ -92,10 +99,10 @@ Tauri v2 对**远程 origin** 只开放插件命令，自定义命令一律 `Com
 （实测：`plugin:opener|open_url` 返回的是作用域错误而非 ACL 拒绝，说明插件路径是通的）。
 所以壳不注册任何 `#[tauri::command]`，而是监听 `127.0.0.1:(port+1)`：
 
-| 路径 | 方向 | 作用 |
-| :--- | :--- | :--- |
+| 路径        | 方向  | 作用                                                                      |
+| :---------- | :---- | :------------------------------------------------------------------------ |
 | `/boot?...` | 页→壳 | 启动自检上报（状态/路由/未捕获错误），去重后追写 `t3-home/shell-boot.log` |
-| `/reveal` | 页→壳 | `desktopBridge.revealWindow()` 的真实实现 |
+| `/reveal`   | 页→壳 | `desktopBridge.revealWindow()` 的真实实现                                 |
 
 页面用 `new Image().src` 发请求，不受 CORS 与 CSP 约束，因此一定可达。
 
@@ -127,17 +134,71 @@ T3_SHELL_PROBE=1 "/Applications/T3 Code.app/Contents/MacOS/t3-shell"
 
 ## 八、本机默认值
 
+### 客户端设置种子
+
 壳自己实现 `getClientSettings` / `setClientSettings`（存于 `t3-home/shell-client-settings.json`），
 首次启动下发以下种子值，之后以用户改过的为准：
 
-| 字段 | 值 | 作用 |
-| :--- | :--- | :--- |
-| `language` | `zh` | 界面默认中文（上游默认 `en`，且不跟随系统） |
-| `onboardingCompletedAt` | `2020-01-01T00:00:00.000Z` | 跳过首次运行的 `Start` 向导 |
-| `githubStarPromptDismissed` | `true` | 不再弹加星提示 |
+| 字段                        | 值                         | 作用                                        |
+| :-------------------------- | :------------------------- | :------------------------------------------ |
+| `language`                  | `zh`                       | 界面默认中文（上游默认 `en`，且不跟随系统） |
+| `onboardingCompletedAt`     | `2020-01-01T00:00:00.000Z` | 跳过首次运行的 `Start` 向导                 |
+| `githubStarPromptDismissed` | `true`                     | 不再弹加星提示                              |
 
 前端会把返回值 `{...DEFAULT_CLIENT_SETTINGS, ...persisted}` 合并（`apps/web/src/hooks/useSettings.ts:145`），
 所以只给这三个字段是安全的，其余走 schema 默认值。
+
+### 服务端设置种子（`userdata/settings.json`）
+
+标题规则要随包出厂，而不是让人手工粘贴。服务端设置只从磁盘读：
+`apps/server/src/config.ts:171` 把 `settingsPath` 定为 `<t3Home>/userdata/settings.json`，
+而 `t3Home` 正是壳在信封里自己传的数据目录。于是壳在拉起后端**之前**写好这个文件。
+
+| 字段                      | 值                                                                     | 作用                                                                               |
+| :------------------------ | :--------------------------------------------------------------------- | :--------------------------------------------------------------------------------- |
+| `threadTitleInstructions` | 只写主题；不带日期、分类、竖线、前后缀；保留能让相似标题出错的那个细节 | 上游已有设置，标题生成直接读它                                                     |
+| `threadTitlePrefix`       | `mmdd`                                                                 | 新设置的取值，`feat/title-prefix` 合入后生效；未合入时该键会被旧服务端当未知键忽略 |
+
+写入规则（`seed_server_settings`）：
+
+- 文件不存在才建；已存在的文件**逐键合并且绝不覆盖**，用户改过的值原样留下。
+- 现有文件解析失败时一个字节都不动：服务端会保留坏文件让人自己修，覆盖就是毁数据。
+- 写盘走同目录临时文件 + `rename`，避免半截文件让整份设置回落到默认值。
+- 同目录留一份 `shell-title-seed.json` 记下已种过哪些键：服务端会把等于默认值的设置从文件里剔掉，
+  没有这层记录，用户清掉规则后下次启动又会被种子复活。
+- 想在新数据目录上重新体验首装：删掉 `userdata/settings.json` 与 `shell-title-seed.json` 再启动。
+
+loopback 通道不参与这件事：它的 `/settings` 只管客户端设置，
+而服务端的 `server.getSettings` 只走 WebSocket RPC（`packages/contracts/src/rpc.ts:1192`）。
+
+### 真机验收
+
+```sh
+export T3_SHELL_HOME=/tmp/t3-seed-check/t3-home   # 一次性目录，绝不指向真实目录
+export T3_SHELL_PILOT=1 T3_SHELL_PILOT_MODE=titles
+T3_SHELL_PORT=13999 "$CARGO_TARGET_DIR/debug/t3-shell"
+tail -20 "$T3_SHELL_HOME/shell-boot.log"          # s=pilot 的行里看 02-instructions
+```
+
+单实例插件只按 bundle identifier 抢 `/tmp/<identifier>_si.sock`，所以直接跑调试二进制会被已装
+实例顶掉。只想验证而不关真实应用时，临时换标识构建（产物仍是未入库的 target，不动配置）：
+
+```sh
+TAURI_CONFIG='{"identifier":"dev.t3code.shellverify"}' cargo build
+```
+
+## 八·五、pilot 模式
+
+`T3_SHELL_PILOT=1` 配合 `T3_SHELL_PILOT_MODE` 在 webview 里点真实 UI，进度以 `s=pilot` 上报到
+`t3-home/shell-boot.log`：
+
+| 模式             | 验的东西                                                                                              |
+| :--------------- | :---------------------------------------------------------------------------------------------------- |
+| `thread`（默认） | 发一条消息、等子线程与分组树形成                                                                      |
+| `group`          | 行右键菜单的移除分组与新建分组全路径                                                                  |
+| `providers`      | 欢迎页「添加更多智能体」里启用 Pi                                                                     |
+| `features`       | 顶层分组入口与 Labs 的实时改名开关                                                                    |
+| `titles`         | 服务端种子是否真的生效：读 Settings → Threads → Advanced 里的标题指令、是否显示 Reset、有没有前缀控件 |
 
 ## 九、当前边界
 
