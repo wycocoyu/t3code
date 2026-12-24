@@ -140,6 +140,29 @@ describe("searchSettings", () => {
     );
   });
 
+  it("finds the thread grouping suggestion rows under Labs", () => {
+    for (const [query, id] of [
+      ["thread grouping suggestions", "thread-group-suggestions"],
+      ["grouping suggestion model", "thread-group-suggestion-model"],
+    ] as const) {
+      expect(searchSettings(query)[0]).toMatchObject({
+        id,
+        to: "/settings/labs",
+        scope: "environment-defaults",
+      });
+    }
+    expect(searchSettings("suggest grouping similar threads").map((item) => item.id)).toContain(
+      "thread-group-suggestions",
+    );
+    expect(searchSettings("ignore grouping proposal").map((item) => item.id)).toContain(
+      "thread-group-suggestions",
+    );
+    // Both rows are environment defaults, so a search result opens them under one environment.
+    for (const id of ["thread-group-suggestions", "thread-group-suggestion-model"]) {
+      expect(getSettingsSearchTargetScope(id)!.scope).toBe("environment-defaults");
+    }
+  });
+
   it("hides settings whose controls are unavailable", () => {
     const available = filterAvailableSettingsSearchItems({
       hasCloudPublicConfig: false,

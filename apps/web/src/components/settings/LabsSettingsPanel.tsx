@@ -16,12 +16,23 @@ import {
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
 
+import { pickModelSelection } from "@t3tools/shared/model";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import {
   updateClientSettings,
   useClientSettings,
   useClientSettingsHydrationStatus,
 } from "~/hooks/useSettings";
+import { getTextGenerationModelOptionsByInstance } from "../../modelSelection";
+import { useEnvironmentProvidersIgnoringCheckedAt } from "../../state/environments";
+import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
+import { useTextGenerationTargets } from "../../textGenerators";
+import {
+  buildGroupSuggestionModelOptions,
+  FOLLOW_TEXT_GENERATION_VALUE,
+  groupSuggestionModelSelectionValue,
+  parseGroupSuggestionModelValue,
+} from "./groupSuggestionModelOptions";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -53,6 +64,7 @@ export function LabsSettingsPanel() {
       <SettingsSection id="beta" title={gt`Beta`}>
         <BoringSidebarRow />
         <ThreadGroupsRow />
+        <ThreadGroupSuggestionsRow />
         <LiveThreadTitlesRow />
         <ThreadTitlePrefixRow />
         <ThreadGroupTintRow />
@@ -145,6 +157,136 @@ function ThreadGroupsRow() {
           onCheckedChange={(checked) => updateSettings({ threadGroupsEnabled: Boolean(checked) })}
           aria-label={gt`Thread groups`}
         />
+      }
+    />
+  );
+}
+
+function ThreadGroupSuggestionsRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("thread-group-suggestions")}
+      settingKeys={["threadGroupSuggestionsEnabled"]}
+      description={gt`A model reads your open threads and proposes grouping the similar ones. Nothing is grouped until you accept a proposal, and one you dismiss is not offered again. Each proposal shows on the threads it covers, with the reason it was made.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["threadGroupSuggestionsEnabled"]}
+          checked={settings.threadGroupSuggestionsEnabled}
+          onCheckedChange={(checked) =>
+            updateSettings({ threadGroupSuggestionsEnabled: Boolean(checked) })
+          }
+          aria-label={gt`Thread grouping suggestions`}
+        />
+      }
+    >
+      {settings.threadGroupSuggestionsEnabled ? (
+        <div className="mt-2 mb-2 border-l-2 border-border/60 ps-3">
+          <ThreadGroupSuggestionModelRow />
+        </div>
+      ) : null}
+    </SettingsRow>
+  );
+}
+
+function ThreadGroupSuggestionModelRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["threadGroupSuggestionModelSelection"]);
+  const { environment, connectedEnvironments } = useSettingsScope();
+  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
+  const gt = useGT();
+  const serverProviders =
+    (environment?.serverConfig
+      ? providersByEnvironment.get(environment.environmentId)
+      : undefined) ?? EMPTY_SERVER_PROVIDERS;
+  const targets = useTextGenerationTargets({
+    environmentId: environment?.environmentId ?? null,
+    settings,
+    providers: serverProviders.filter((provider) => provider.supportsTextGeneration !== false),
+    projectId: null,
+    selections: [
+      settings.threadGroupSuggestionModelSelection,
+      settings.textGenerationModelSelection,
+    ],
+  });
+  const dedicated = settings.threadGroupSuggestionModelSelection;
+  const options = buildGroupSuggestionModelOptions({
+    entries: targets.entries,
+    modelOptionsByInstance: getTextGenerationModelOptionsByInstance(
+      settings,
+      targets.providers,
+      dedicated?.instanceId ?? null,
+      dedicated?.model ?? null,
+    ),
+    selected: dedicated,
+  });
+  const selectedValue = mixed
+    ? null
+    : (groupSuggestionModelSelectionValue(dedicated) ?? FOLLOW_TEXT_GENERATION_VALUE);
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("thread-group-suggestion-model")}
+      settingKeys={["threadGroupSuggestionModelSelection"]}
+      description={gt`Model that reads the threads a grouping proposal is made from. Following the text generation model uses the same one that writes thread titles.`}
+      resetAction={
+        mixed || dedicated !== null ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset grouping suggestion model to default`}
+            onClick={() => updateSettings({ threadGroupSuggestionModelSelection: null })}
+          />
+        ) : null
+      }
+      control={
+        connectedEnvironments.length === 0 ? (
+          <span className="text-sm text-muted-foreground">
+            <T>Connect an environment to choose its grouping suggestion model.</T>
+          </span>
+        ) : (
+          <Select
+            value={selectedValue}
+            onValueChange={(value) => {
+              const picked = parseGroupSuggestionModelValue(String(value ?? ""));
+              updateSettings({
+                threadGroupSuggestionModelSelection: picked
+                  ? pickModelSelection(dedicated, picked.instanceId, picked.model)
+                  : null,
+              });
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="w-full sm:w-56"
+              aria-label={gt`Grouping suggestion model`}
+            >
+              <SelectValue>
+                {(value: string | null) =>
+                  value === null
+                    ? gt`Mixed`
+                    : value === FOLLOW_TEXT_GENERATION_VALUE
+                      ? gt`Follow the text generation model`
+                      : (options.find((option) => option.value === value)?.label ?? value)
+                }
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem hideIndicator value={FOLLOW_TEXT_GENERATION_VALUE}>
+                {gt`Follow the text generation model`}
+              </SelectItem>
+              {options.map((option) => (
+                <SelectItem key={option.value} hideIndicator value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        )
       }
     />
   );

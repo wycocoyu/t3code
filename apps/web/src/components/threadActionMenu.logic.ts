@@ -21,6 +21,8 @@ export type ThreadActionMenuId =
   | `snooze:${string}`
   | "unsnooze"
   | GroupMenuId
+  | "group-suggestion-accept"
+  | "group-suggestion-dismiss"
   | "rename"
   | "regenerate-title"
   | "mark-unread"
@@ -112,6 +114,8 @@ export interface ThreadActionMenuState {
   /** False where no inline title editor is rendered, such as sidebar search results. */
   readonly canRename?: boolean;
   readonly grouped?: boolean;
+  /** A grouping proposal this thread carries, and the name it proposes. */
+  readonly groupSuggestion?: { readonly id: string; readonly name: string } | null | undefined;
   /** The groups this thread can join. */
   readonly groups?: ReadonlyArray<ThreadGroup>;
   readonly branch: string | null;
@@ -477,6 +481,18 @@ export function buildSidebarThreadMenuItems(
           ]
         : []),
       ...groupActions,
+      ...(state.groupSuggestion
+        ? [
+            {
+              id: "group-suggestion-accept" as const,
+              label: resolve(msg`Group as "${{ name: state.groupSuggestion.name }}"`),
+            },
+            {
+              id: "group-suggestion-dismiss" as const,
+              label: resolve(msg("Ignore this grouping proposal")),
+            },
+          ]
+        : []),
       ...submenuOrSingle(
         {
           id: "organize",

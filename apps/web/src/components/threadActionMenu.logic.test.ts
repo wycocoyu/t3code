@@ -85,6 +85,53 @@ describe("buildThreadActionMenuItems", () => {
 });
 
 describe("buildSidebarThreadMenuItems", () => {
+  it("offers one answer for each of a thread's grouping proposal", () => {
+    const items = buildSidebarThreadMenuItems({
+      ...baseState,
+      grouped: false,
+      groupSuggestion: { id: "s7", name: "Auth rework" },
+      confirmsDelete: false,
+    });
+    expect(
+      items
+        .filter((item) => item.id.startsWith("group-suggestion-"))
+        .map((item) => [item.id, item.label]),
+    ).toEqual([
+      ["group-suggestion-accept", 'Group as "Auth rework"'],
+      ["group-suggestion-dismiss", "Ignore this grouping proposal"],
+    ]);
+  });
+
+  it("leaves the proposal answers out when the thread carries no proposal", () => {
+    for (const groupSuggestion of [undefined, null]) {
+      const items = buildSidebarThreadMenuItems({
+        ...baseState,
+        grouped: false,
+        groupSuggestion,
+        confirmsDelete: false,
+      });
+      expect(items.some((item) => item.id.startsWith("group-suggestion-"))).toBe(false);
+    }
+  });
+
+  it("disables the proposal answers without the operate scope", () => {
+    const items = buildSidebarThreadMenuItems({
+      ...baseState,
+      canOperate: false,
+      grouped: false,
+      groupSuggestion: { id: "s7", name: "Auth rework" },
+      confirmsDelete: false,
+    });
+    expect(
+      items
+        .filter((item) => item.id.startsWith("group-suggestion-"))
+        .map((item) => [item.id, item.disabled]),
+    ).toEqual([
+      ["group-suggestion-accept", true],
+      ["group-suggestion-dismiss", true],
+    ]);
+  });
+
   it("keeps guest sharing, copying and triage open to read-only clients", () => {
     const items = buildSidebarThreadMenuItems({
       ...baseState,

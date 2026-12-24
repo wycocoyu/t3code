@@ -39,6 +39,7 @@ import {
   type EnvironmentMachineKind,
   type ProjectIconColor,
   type ScopedThreadRef,
+  type ThreadGroupSuggestionId,
 } from "@t3tools/contracts";
 
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -99,6 +100,8 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
+import { SidebarGroupSuggestionNote } from "./SidebarGroupSuggestionNote";
+import type { GroupSuggestionAffordance } from "./groupSuggestions";
 import {
   AlarmClockFilledIcon,
   CircleAlertFilledIcon,
@@ -602,13 +605,16 @@ export function sidebarCardHeightRem(input: {
   bottomFolds: boolean;
   titleLine: Exclude<SidebarRowLine, "hidden">;
   reservesWrappedTitle: boolean;
+  /** A grouping proposal line below the card's own lines. */
+  groupSuggestionLine?: boolean | undefined;
 }): number {
   return (
     (16 +
       20 +
       (input.middleFolds ? 0 : 24) +
       (input.bottomFolds ? 0 : input.titleLine === "bottom" ? 22 : 18) +
-      (input.reservesWrappedTitle ? 20 : 0)) /
+      (input.reservesWrappedTitle ? 20 : 0) +
+      (input.groupSuggestionLine ? 18 : 0)) /
     16
   );
 }
@@ -882,6 +888,15 @@ type SidebarThreadRowProps = {
   // "folder-multiline" adds the card's top and bottom line items under it.
   // "outline" is a row under a thread group.
   variant: "card" | "slim" | "folder" | "folder-multiline" | "outline";
+  /** A grouping proposal this row speaks for. Only one row of a proposal gets it. */
+  groupSuggestion?: GroupSuggestionAffordance | undefined;
+  onAnswerGroupSuggestion?:
+    | ((
+        threadRef: ScopedThreadRef,
+        suggestionId: ThreadGroupSuggestionId,
+        answer: "accept" | "dismiss",
+      ) => Promise<boolean>)
+    | undefined;
   /** Outline rows: the last row ends the group's connector line. */
   lastInGroup?: boolean | undefined;
   /** The heading of this row's group is being dragged, and the row moves with it. */
@@ -1869,8 +1884,33 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     bottomFolds,
     titleLine,
     reservesWrappedTitle: titleWraps && !titleGrows,
+    ...(props.groupSuggestion ? { groupSuggestionLine: true } : {}),
   })}rem`;
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
+
+  const [answeredSuggestionId, setAnsweredSuggestionId] = useState<string | null>(null);
+  const groupSuggestion = props.groupSuggestion;
+  const suggestionPending =
+    groupSuggestion !== undefined && answeredSuggestionId === groupSuggestion.suggestion.id;
+  const handleAnswerGroupSuggestion = (answer: "accept" | "dismiss") => {
+    const answerSuggestion = props.groupSuggestion;
+    if (!answerSuggestion || suggestionPending || !props.onAnswerGroupSuggestion) return;
+    const suggestionId = answerSuggestion.suggestion.id;
+    setAnsweredSuggestionId(suggestionId);
+    void props
+      .onAnswerGroupSuggestion(threadRef, suggestionId, answer)
+      .finally(() => setAnsweredSuggestionId(null));
+  };
+  const renderGroupSuggestion = (compact: boolean) =>
+    groupSuggestion ? (
+      <SidebarGroupSuggestionNote
+        affordance={groupSuggestion}
+        pending={suggestionPending}
+        disabled={!canOperateThread}
+        onAnswer={handleAnswerGroupSuggestion}
+        {...(compact ? { compact: true } : {})}
+      />
+    ) : null;
 
   if (variant !== "card") {
     const outline = variant === "outline";
@@ -2001,6 +2041,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {outline && shows("projectIcon") ? projectFavicon : null}
             {draftIndicator}
             {title}
+            {multiline || outline ? null : renderGroupSuggestion(true)}
             {outline ? (
               // The title keeps most of the line: a long machine name truncates first.
               <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">
@@ -2161,6 +2202,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {props.sweepAction !== null ? dragDestination : null}
           </div>
           {multiline ? metaLine : null}
+          {multiline ? renderGroupSuggestion(false) : null}
         </ThreadHoverCardTrigger>
       </li>
     );
@@ -2350,6 +2392,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             </div>
           )}
           {metaLine}
+          {renderGroupSuggestion(false)}
         </div>
       </ThreadHoverCardTrigger>
     </li>
