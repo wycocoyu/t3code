@@ -154,7 +154,10 @@ fn seed_server_settings(home: &Path) {
         }
         let map = stored.get_or_insert_with(serde_json::Map::new);
         if !map.contains_key(*key) {
-            map.insert((*key).to_string(), serde_json::Value::String(value.to_string()));
+            map.insert(
+                (*key).to_string(),
+                serde_json::Value::String(value.to_string()),
+            );
             wrote = true;
         }
         handled.push((*key).to_string());
@@ -180,7 +183,9 @@ fn seed_server_settings(home: &Path) {
 /// Written beside the target and renamed onto it, so a kill mid-write cannot leave half a
 /// settings file that the server would read as unparseable and run the whole app on defaults.
 fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path.parent().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
     std::fs::create_dir_all(dir)?;
     let name = path
         .file_name()
