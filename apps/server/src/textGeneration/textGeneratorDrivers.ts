@@ -1,4 +1,5 @@
 import type { TextGeneratorKind, TextGeneratorModel } from "@t3tools/contracts";
+import type { Operation } from "@t3tools/provider-core/server/textGenerationOperations";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
@@ -22,12 +23,29 @@ export class TextGeneratorRequestError extends Schema.TaggedError<TextGeneratorR
   { detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {}
 
+/** What a generate call is for: the runner's operation, or the one-request probe in Settings. */
+export type TextGeneratorCall = Operation | "probe";
+
+/** The largest reply each call may ask for, sized to the answer that operation writes. */
+const OUTPUT_TOKENS: Partial<Record<TextGeneratorCall, number>> = {
+  generateThreadTitle: 1_024,
+  generateBranchName: 1_024,
+  generateCommitMessage: 2_048,
+  generatePrContent: 4_096,
+  generateTranscriptionPostProcessing: 16_384,
+  probe: 2_048,
+};
+const DEFAULT_OUTPUT_TOKENS = 4_096;
+
+const outputTokens = (call: TextGeneratorCall) => OUTPUT_TOKENS[call] ?? DEFAULT_OUTPUT_TOKENS;
+
 export interface TextGeneratorDriver {
   readonly kind: TextGeneratorKind;
   readonly generate: (
     connection: TextGeneratorConnection,
     model: string,
     prompt: string,
+    call: TextGeneratorCall,
   ) => Effect.Effect<string, TextGeneratorRequestError, HttpClient.HttpClient>;
   readonly listModels: (
     connection: TextGeneratorConnection,
@@ -42,6 +60,58 @@ const GENERATE_TIMEOUT = "2 minutes";
 const LIST_MODELS_TIMEOUT = "25 seconds";
 const MAX_MODEL_PAGES = 10;
 const MAX_ERROR_DETAIL_LENGTH = 300;
+
+/** Request fields an endpoint may not know. The ladder gives up reasoning before the output cap. */
+type OptionalField = "outputCap" | "reasoning";
+const OPENAI_FIELDS: ReadonlyArray<OptionalField> = ["outputCap", "reasoning"];
+/** The Messages API requires max_tokens, so only its reasoning control may be given up. */
+const ANTHROPIC_FIELDS: ReadonlyArray<OptionalField> = ["reasoning"];
+const PARAM_REJECTION_STATUSES = new Set([400, 422]);
+const MAX_FIELD_MEMORIES = 64;
+
+/**
+ * Per base URL and model: what that endpoint refused. A refused cap is remembered as that size, so an
+ * endpoint that rejects 16384 tokens still gets a cap on the calls that only ever ask for 1024.
+ */
+const refusedFields = new Map<string, ReadonlySet<string>>();
+
+const fieldToken = (field: OptionalField, cap: number) =>
+  field === "outputCap" ? `max_tokens=${cap}` : field;
+
+const rememberRefused = (key: string, token: string) => {
+  const remembered = new Set(refusedFields.get(key) ?? []);
+  remembered.add(token);
+  refusedFields.delete(key);
+  refusedFields.set(key, remembered);
+  const oldest = refusedFields.keys().next();
+  if (refusedFields.size > MAX_FIELD_MEMORIES && !oldest.done) refusedFields.delete(oldest.value);
+};
+
+/** The fields this endpoint still accepts at this size, given what it refused before. */
+const acceptedFields = (key: string, fields: ReadonlyArray<OptionalField>, cap: number) => {
+  const refused = refusedFields.get(key);
+  return new Set(
+    refused === undefined ? fields : fields.filter((field) => !refused.has(fieldToken(field, cap))),
+  );
+};
+
+/**
+ * Which accepted field the endpoint refused: the one its message names, else the reasoning control,
+ * since a reply is worth more than a cap. Undefined means the refusal is not about the fields we add.
+ */
+const blamedField = (
+  detail: string,
+  enabled: ReadonlySet<OptionalField>,
+): OptionalField | undefined => {
+  const named = /reasoning_effort|\bthinking\b/i.test(detail)
+    ? "reasoning"
+    : /max_tokens/i.test(detail)
+      ? "outputCap"
+      : undefined;
+  if (named !== undefined) return enabled.has(named) ? named : undefined;
+  if (enabled.has("reasoning")) return "reasoning";
+  return enabled.has("outputCap") ? "outputCap" : undefined;
+};
 
 const ApiErrorBody = Schema.Struct({
   error: Schema.Struct({ message: Schema.String }),
@@ -75,11 +145,10 @@ const endpoint = (connection: TextGeneratorConnection, path: string) => {
   return url.toString();
 };
 
-/** Sends a request and decodes a 2xx JSON body; anything else becomes a readable error. */
-const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema.Top>(
+/** Sends a request and reads its JSON body; only an unreachable endpoint fails this effect. */
+const fetchBody = Effect.fn("TextGenerator.fetchBody")(function* (
   label: string,
   request: HttpClientRequest.HttpClientRequest,
-  schema: S,
 ) {
   const http = yield* HttpClient.HttpClient;
   const response: HttpClientResponse.HttpClientResponse = yield* http.execute(request).pipe(
@@ -95,15 +164,18 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
     ),
   );
   const body = yield* response.json.pipe(Effect.orElseSucceed((): unknown => undefined));
-  if (response.status < 200 || response.status >= 300) {
-    const message = decodeApiErrorBody(body).pipe((option) =>
-      option._tag === "Some" ? option.value.error.message : undefined,
-    );
-    return yield* new TextGeneratorRequestError({
-      detail: describeStatus(label, response.status, message),
-    });
-  }
-  return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
+  return { status: response.status, body };
+});
+
+const refusedBody = (label: string, status: number, body: unknown) => {
+  const message = decodeApiErrorBody(body).pipe((option) =>
+    option._tag === "Some" ? option.value.error.message : undefined,
+  );
+  return new TextGeneratorRequestError({ detail: describeStatus(label, status, message) });
+};
+
+const decodeReply = <S extends Schema.Top>(label: string, body: unknown, schema: S) =>
+  Schema.decodeUnknownEffect(schema)(body).pipe(
     Effect.mapError(
       (cause) =>
         new TextGeneratorRequestError({
@@ -112,6 +184,51 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
         }),
     ),
   );
+
+/** Sends a request and decodes a 2xx JSON body; anything else becomes a readable error. */
+const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema.Top>(
+  label: string,
+  request: HttpClientRequest.HttpClientRequest,
+  schema: S,
+) {
+  const { status, body } = yield* fetchBody(label, request);
+  if (status < 200 || status >= 300) {
+    return yield* refusedBody(label, status, body);
+  }
+  return yield* decodeReply(label, body, schema);
+});
+
+/**
+ * Sends a generate request with the fields the endpoint still accepts, and gives one of them up each
+ * time the endpoint refuses the shape, so a gateway that knows neither field still answers.
+ */
+const generateWithFields = Effect.fn("TextGenerator.generateWithFields")(function* <A>(
+  connection: TextGeneratorConnection,
+  model: string,
+  fields: ReadonlyArray<OptionalField>,
+  cap: number,
+  build: (enabled: ReadonlySet<OptionalField>) => HttpClientRequest.HttpClientRequest,
+  decode: (body: unknown) => Effect.Effect<A, TextGeneratorRequestError>,
+  read: (reply: A) => Effect.Effect<string, TextGeneratorRequestError>,
+) {
+  const { label } = connection;
+  const key = `${connection.baseUrl}\n${model}`;
+  const enabled = acceptedFields(key, fields, cap);
+  for (;;) {
+    const { status, body } = yield* fetchBody(label, build(enabled));
+    if (status >= 200 && status < 300) {
+      return yield* read(yield* decode(body));
+    }
+    const refusal = refusedBody(label, status, body);
+    const culprit = PARAM_REJECTION_STATUSES.has(status)
+      ? blamedField(refusal.detail, enabled)
+      : undefined;
+    if (culprit === undefined) {
+      return yield* refusal;
+    }
+    rememberRefused(key, fieldToken(culprit, cap));
+    enabled.delete(culprit);
+  }
 });
 
 const withTimeout =
@@ -135,11 +252,23 @@ const readModel = (entry: { readonly id: string; readonly name?: string | null |
   return id ? { id, name: entry.name?.trim() || id } : undefined;
 };
 
+const outputLimitDetail = (label: string) => `${label} reached its output limit.`;
+const reasoningOnlyDetail = (label: string) =>
+  `${label} spent its whole reply budget on reasoning and wrote no answer. Turn reasoning off for it, or choose a model that answers without reasoning.`;
+const noTextDetail = (label: string) => `${label} returned no text.`;
+
 const ChatCompletion = Schema.Struct({
   choices: Schema.Array(
     Schema.Struct({
       finish_reason: Schema.optional(Schema.NullOr(Schema.String)),
       message: Schema.Struct({ content: Schema.optional(Schema.NullOr(Schema.String)) }),
+    }),
+  ),
+  usage: Schema.optional(
+    Schema.Struct({
+      completion_tokens_details: Schema.optional(
+        Schema.Struct({ reasoning_tokens: Schema.optional(Schema.Number) }),
+      ),
     }),
   ),
 });
@@ -149,29 +278,46 @@ const OpenAIModelList = Schema.Struct({
   ),
 });
 
+const readChatCompletion = (label: string) => (completion: typeof ChatCompletion.Type) => {
+  const choice = completion.choices[0];
+  const text = choice?.message.content?.trim();
+  const reasoningTokens = completion.usage?.completion_tokens_details?.reasoning_tokens ?? 0;
+  if (choice?.finish_reason === "length") {
+    return Effect.fail(new TextGeneratorRequestError({ detail: outputLimitDetail(label) }));
+  }
+  if (!text && reasoningTokens > 0) {
+    return Effect.fail(new TextGeneratorRequestError({ detail: reasoningOnlyDetail(label) }));
+  }
+  return text
+    ? Effect.succeed(text)
+    : Effect.fail(new TextGeneratorRequestError({ detail: noTextDetail(label) }));
+};
+
 const openAICompatible: TextGeneratorDriver = {
   kind: "openaiCompatible",
-  generate: (connection, model, prompt) => {
+  generate: (connection, model, prompt, call) => {
     const { label } = connection;
-    let request = HttpClientRequest.post(endpoint(connection, "/chat/completions")).pipe(
-      HttpClientRequest.bodyJsonUnsafe({ model, messages: [{ role: "user", content: prompt }] }),
-    );
-    if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
-    return sendJson(label, request, ChatCompletion).pipe(
-      Effect.flatMap((completion) => {
-        const choice = completion.choices[0];
-        const text = choice?.message.content?.trim();
-        if (choice?.finish_reason === "length") {
-          return Effect.fail(
-            new TextGeneratorRequestError({ detail: `${label} reached its output limit.` }),
-          );
-        }
-        return text
-          ? Effect.succeed(text)
-          : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
-      }),
-      withTimeout(label, GENERATE_TIMEOUT),
-    );
+    const url = endpoint(connection, "/chat/completions");
+    const cap = outputTokens(call);
+    return generateWithFields(
+      connection,
+      model,
+      OPENAI_FIELDS,
+      cap,
+      (enabled) => {
+        const body: Record<string, unknown> = {
+          model,
+          messages: [{ role: "user", content: prompt }],
+        };
+        if (enabled.has("outputCap")) body.max_tokens = cap;
+        if (enabled.has("reasoning")) body.reasoning_effort = "minimal";
+        let request = HttpClientRequest.post(url).pipe(HttpClientRequest.bodyJsonUnsafe(body));
+        if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
+        return request;
+      },
+      (body) => decodeReply(label, body, ChatCompletion),
+      readChatCompletion(label),
+    ).pipe(withTimeout(label, GENERATE_TIMEOUT));
   },
   listModels: (connection) => {
     const { label } = connection;
@@ -185,6 +331,8 @@ const openAICompatible: TextGeneratorDriver = {
 };
 
 const ANTHROPIC_VERSION = "2023-06-01";
+/** The Messages API requires max_tokens and cannot negotiate it away, so this driver never asks above it. */
+const ANTHROPIC_MAX_OUTPUT_TOKENS = 8_192;
 const AnthropicMessage = Schema.Struct({
   stop_reason: Schema.optional(Schema.NullOr(Schema.String)),
   content: Schema.Array(
@@ -208,37 +356,48 @@ const anthropicRequest = (request: HttpClientRequest.HttpClientRequest, apiKey: 
     HttpClientRequest.setHeader("anthropic-version", ANTHROPIC_VERSION),
   );
 
+const readAnthropicMessage = (label: string) => (message: typeof AnthropicMessage.Type) => {
+  if (message.stop_reason === "max_tokens") {
+    return Effect.fail(new TextGeneratorRequestError({ detail: outputLimitDetail(label) }));
+  }
+  const text = message.content
+    .flatMap((block) => (block.type === "text" && block.text ? [block.text] : []))
+    .join("")
+    .trim();
+  if (!text && message.content.some((block) => block.type !== "text")) {
+    return Effect.fail(new TextGeneratorRequestError({ detail: reasoningOnlyDetail(label) }));
+  }
+  return text
+    ? Effect.succeed(text)
+    : Effect.fail(new TextGeneratorRequestError({ detail: noTextDetail(label) }));
+};
+
 const anthropic: TextGeneratorDriver = {
   kind: "anthropic",
-  generate: (connection, model, prompt) => {
+  generate: (connection, model, prompt, call) => {
     const { label } = connection;
-    const request = anthropicRequest(
-      HttpClientRequest.post(endpoint(connection, "/messages")).pipe(
-        HttpClientRequest.bodyJsonUnsafe({
+    const url = endpoint(connection, "/messages");
+    const cap = Math.min(outputTokens(call), ANTHROPIC_MAX_OUTPUT_TOKENS);
+    return generateWithFields(
+      connection,
+      model,
+      ANTHROPIC_FIELDS,
+      cap,
+      (enabled) => {
+        const body: Record<string, unknown> = {
           model,
-          max_tokens: 8192,
+          max_tokens: cap,
           messages: [{ role: "user", content: prompt }],
-        }),
-      ),
-      connection.apiKey,
-    );
-    return sendJson(label, request, AnthropicMessage).pipe(
-      Effect.flatMap((message) => {
-        if (message.stop_reason === "max_tokens") {
-          return Effect.fail(
-            new TextGeneratorRequestError({ detail: `${label} reached its output limit.` }),
-          );
-        }
-        const text = message.content
-          .flatMap((block) => (block.type === "text" && block.text ? [block.text] : []))
-          .join("")
-          .trim();
-        return text
-          ? Effect.succeed(text)
-          : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
-      }),
-      withTimeout(label, GENERATE_TIMEOUT),
-    );
+        };
+        if (enabled.has("reasoning")) body.thinking = { type: "disabled" };
+        return anthropicRequest(
+          HttpClientRequest.post(url).pipe(HttpClientRequest.bodyJsonUnsafe(body)),
+          connection.apiKey,
+        );
+      },
+      (body) => decodeReply(label, body, AnthropicMessage),
+      readAnthropicMessage(label),
+    ).pipe(withTimeout(label, GENERATE_TIMEOUT));
   },
   listModels: Effect.fn("TextGenerator.anthropic.listModels")(
     function* (connection) {
