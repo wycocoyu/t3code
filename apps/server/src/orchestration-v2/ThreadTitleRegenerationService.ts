@@ -298,6 +298,9 @@ const make = Effect.gen(function* () {
           : Effect.logWarning("Thread title generation failed", {
               threadId: input.threadId,
               requestId: input.requestId,
+              // An initial failure leaves no trace on the thread itself, so the log is the only
+              // place that can say which model was asked.
+              ...(attemptedSelection === undefined ? {} : { model: attemptedSelection }),
               cause,
             }).pipe(
               Effect.as({
