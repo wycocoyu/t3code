@@ -106,6 +106,51 @@ const PILOT_SCRIPT: &str = r##"
       return;
     }
 
+    if (MODE === "features") {
+      const menuItems = () =>
+        [...document.querySelectorAll('[role="menuitem"], [role="menu"] [aria-haspopup]')]
+          .map((m) => (m.textContent || "").trim().slice(0, 22))
+          .filter(Boolean);
+      const row = document.querySelector("[data-thread-item]");
+      if (!row) {
+        step("01-row", "NO THREAD ROW");
+        return;
+      }
+      const r = row.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + Math.min(80, r.width / 2), r.y + r.height / 2) ?? row;
+      hit.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 80, clientY: r.y + r.height / 2, button: 2 }),
+      );
+      await sleep(1500);
+      const items = menuItems();
+      step("02-menu", items.join(" | ").slice(0, 500));
+      step("03-has-group", String(items.some((t) => t.includes("分组"))));
+      step("04-organize", String(items.some((t) => t.trim() === "整理")));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await sleep(600);
+
+      location.hash = "#/settings/labs";
+      await sleep(3500);
+      const body = text();
+      step("05-labs", body.slice(0, 900));
+      const sw = [...document.querySelectorAll('[role="switch"], button[aria-checked]')].find((el) => {
+        let node = el;
+        for (let d = 0; d < 6 && node.parentElement; d++) {
+          node = node.parentElement;
+          const t = node.innerText || "";
+          if (t.length > 12 && /标题|改名|Title/i.test(t)) return true;
+        }
+        return false;
+      });
+      step("06-live-switch", sw ? "found:" + sw.getAttribute("aria-checked") : "NOT FOUND");
+      if (sw) {
+        sw.click();
+        await sleep(2500);
+        step("07-after-toggle", String(sw.getAttribute("aria-checked")) + "|" + text().slice(0, 200));
+      }
+      return;
+    }
+
     if (MODE === "providers") {
       // The enable control lives in the welcome wizard's "Add more agents" expander, not on the
       // providers settings page, which only lists providers that are already enabled.
