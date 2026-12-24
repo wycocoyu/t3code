@@ -180,24 +180,30 @@ const PILOT_SCRIPT: &str = r##"
       // Effective title settings, read out of the real settings UI: the rule lives in a collapsed
       // "Advanced" fold on the threads page, so the fold has to be opened the way a person would.
       location.hash = "#/settings/threads";
-      await sleep(4000);
       const field = () =>
         [...document.querySelectorAll("textarea")].find((el) =>
           /title|标题/i.test(el.getAttribute("aria-label") || ""),
         );
-      let area = field();
-      if (!area) {
-        const folds = [...document.querySelectorAll("button")].filter((b) =>
+      // The settings route mounts after boot, so a fixed sleep raced it and answered NO TEXTAREA on
+      // a warm app. Poll the way a person waits for the page, then open the fold the row hides behind.
+      let area = null;
+      let folds = 0;
+      for (let i = 0; i < 15; i++) {
+        await sleep(2000);
+        area = field();
+        if (area) break;
+        const found = [...document.querySelectorAll("button")].filter((b) =>
           /advanced|高级/i.test((b.textContent || "").trim()),
         );
-        step("01-folds", "count=" + folds.length + "|page=" + text().slice(0, 160));
-        for (const fold of folds) {
-          fold.click();
-          await sleep(1500);
-          if (field()) break;
+        folds = found.length;
+        if (i === 3) {
+          for (const fold of found) fold.click();
         }
-        area = field();
       }
+      step(
+        "01-folds",
+        "folds=" + folds + "|found=" + Boolean(area) + "|page=" + text().slice(0, 120),
+      );
       step("02-instructions", area ? "found:" + (area.value || "").slice(0, 400) : "NO TEXTAREA");
       const row = area ? area.closest("[data-slot=settings-row]") : null;
       const reset = row
