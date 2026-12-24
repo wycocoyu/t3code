@@ -59,7 +59,7 @@ it.effect.each([
   { call: "generateThreadTitle", maxTokens: 1_024 },
   { call: "generateBranchName", maxTokens: 1_024 },
   { call: "generateCommitMessage", maxTokens: 2_048 },
-  { call: "generatePrContent", maxTokens: 8_192 },
+  { call: "generatePrContent", maxTokens: 4_096 },
   { call: "generateTranscriptionPostProcessing", maxTokens: 16_384 },
 ] as const satisfies ReadonlyArray<{ call: TextGeneratorCall; maxTokens: number }>)(
   "an openai-compatible $call reply is capped at $maxTokens tokens",
@@ -120,7 +120,7 @@ it.effect("a gateway refusing reasoning_effort is retried without it and never a
   }),
 );
 
-it.effect("a gateway refusing max_tokens keeps its cap out of later calls too", () =>
+it.effect("a gateway refusing max_tokens loses its cap and keeps minimal reasoning", () =>
   Effect.gen(function* () {
     const { bodies, fetchImpl } = captureFetch((_, body) =>
       body.max_tokens === undefined ? chatDone() : refused("Unknown parameter: 'max_tokens'", 422),
@@ -128,12 +128,33 @@ it.effect("a gateway refusing max_tokens keeps its cap out of later calls too", 
     expect(yield* runOpenAI("refuses-cap", "generateBranchName", fetchImpl)).toBe("done");
     expect(bodies.map((body) => [body.max_tokens, body.reasoning_effort])).toEqual([
       [1_024, "minimal"],
+      [undefined, "minimal"],
+    ]);
+
+    bodies.length = 0;
+    expect(yield* runOpenAI("refuses-cap", "generateBranchName", fetchImpl)).toBe("done");
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.max_tokens).toBeUndefined();
+    expect(bodies[0]?.reasoning_effort).toBe("minimal");
+  }),
+);
+
+it.effect("a refusal that names no field gives up reasoning before the cap", () =>
+  Effect.gen(function* () {
+    const { bodies, fetchImpl } = captureFetch((_, body) =>
+      body.max_tokens === undefined && body.reasoning_effort === undefined
+        ? chatDone()
+        : refused("Bad Request", 400),
+    );
+    expect(yield* runOpenAI("refuses-both", "generateBranchName", fetchImpl)).toBe("done");
+    expect(bodies.map((body) => [body.max_tokens, body.reasoning_effort])).toEqual([
+      [1_024, "minimal"],
       [1_024, undefined],
       [undefined, undefined],
     ]);
 
     bodies.length = 0;
-    expect(yield* runOpenAI("refuses-cap", "generateBranchName", fetchImpl)).toBe("done");
+    expect(yield* runOpenAI("refuses-both", "generateBranchName", fetchImpl)).toBe("done");
     expect(bodies).toHaveLength(1);
     expect(bodies[0]?.max_tokens).toBeUndefined();
     expect(bodies[0]?.reasoning_effort).toBeUndefined();
@@ -168,6 +189,24 @@ it.effect.each([
 
     bodies.length = 0;
     yield* Effect.flip(runOpenAI(host, "generateThreadTitle", fetchImpl));
+    expect(bodies[0]?.reasoning_effort).toBe("minimal");
+  }),
+);
+
+it.effect("a refusal of the big transcript cap leaves the small title cap alone", () =>
+  Effect.gen(function* () {
+    const { bodies, fetchImpl } = captureFetch((_, body) =>
+      body.max_tokens !== 16_384
+        ? chatDone()
+        : refused("max_tokens: 16384 is greater than the available context", 400),
+    );
+    const call: TextGeneratorCall = "generateTranscriptionPostProcessing";
+    expect(yield* runOpenAI("small-context", call, fetchImpl)).toBe("done");
+    expect(bodies.map((body) => body.max_tokens)).toEqual([16_384, undefined]);
+
+    bodies.length = 0;
+    expect(yield* runOpenAI("small-context", "generateThreadTitle", fetchImpl)).toBe("done");
+    expect(bodies[0]?.max_tokens).toBe(1_024);
     expect(bodies[0]?.reasoning_effort).toBe("minimal");
   }),
 );

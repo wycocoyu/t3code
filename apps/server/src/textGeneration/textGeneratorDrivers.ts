@@ -31,7 +31,7 @@ const OUTPUT_TOKENS: Partial<Record<TextGeneratorCall, number>> = {
   generateThreadTitle: 1_024,
   generateBranchName: 1_024,
   generateCommitMessage: 2_048,
-  generatePrContent: 8_192,
+  generatePrContent: 4_096,
   generateTranscriptionPostProcessing: 16_384,
   probe: 2_048,
 };
@@ -69,29 +69,48 @@ const ANTHROPIC_FIELDS: ReadonlyArray<OptionalField> = ["reasoning"];
 const PARAM_REJECTION_STATUSES = new Set([400, 422]);
 const MAX_FIELD_MEMORIES = 64;
 
-/** Per base URL and model: the fields that endpoint refused, so it is not asked again. */
-const refusedFields = new Map<string, ReadonlySet<OptionalField>>();
+/**
+ * Per base URL and model: what that endpoint refused. A refused cap is remembered as that size, so an
+ * endpoint that rejects 16384 tokens still gets a cap on the calls that only ever ask for 1024.
+ */
+const refusedFields = new Map<string, ReadonlySet<string>>();
 
-const rememberRefused = (key: string, field: OptionalField) => {
+const fieldToken = (field: OptionalField, cap: number) =>
+  field === "outputCap" ? `max_tokens=${cap}` : field;
+
+const rememberRefused = (key: string, token: string) => {
   const remembered = new Set(refusedFields.get(key) ?? []);
-  remembered.add(field);
+  remembered.add(token);
   refusedFields.delete(key);
   refusedFields.set(key, remembered);
   const oldest = refusedFields.keys().next();
   if (refusedFields.size > MAX_FIELD_MEMORIES && !oldest.done) refusedFields.delete(oldest.value);
 };
 
-/** The request shapes to try in order: every field the endpoint still accepts, then fewer. */
-const fieldLadder = (
-  key: string,
-  fields: ReadonlyArray<OptionalField>,
-): ReadonlyArray<ReadonlyArray<OptionalField>> => {
+/** The fields this endpoint still accepts at this size, given what it refused before. */
+const acceptedFields = (key: string, fields: ReadonlyArray<OptionalField>, cap: number) => {
   const refused = refusedFields.get(key);
-  const accepted = refused === undefined ? fields : fields.filter((field) => !refused.has(field));
-  const ladder: Array<ReadonlyArray<OptionalField>> = [];
-  for (let left = accepted.length; left > 0; left--) ladder.push(accepted.slice(0, left));
-  ladder.push([]);
-  return ladder;
+  return new Set(
+    refused === undefined ? fields : fields.filter((field) => !refused.has(fieldToken(field, cap))),
+  );
+};
+
+/**
+ * Which accepted field the endpoint refused: the one its message names, else the reasoning control,
+ * since a reply is worth more than a cap. Undefined means the refusal is not about the fields we add.
+ */
+const blamedField = (
+  detail: string,
+  enabled: ReadonlySet<OptionalField>,
+): OptionalField | undefined => {
+  const named = /reasoning_effort|\bthinking\b/i.test(detail)
+    ? "reasoning"
+    : /max_tokens/i.test(detail)
+      ? "outputCap"
+      : undefined;
+  if (named !== undefined) return enabled.has(named) ? named : undefined;
+  if (enabled.has("reasoning")) return "reasoning";
+  return enabled.has("outputCap") ? "outputCap" : undefined;
 };
 
 const ApiErrorBody = Schema.Struct({
@@ -180,36 +199,36 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
 });
 
 /**
- * Builds a generate request from the fields the endpoint still accepts and works down the ladder when
- * one is refused, so a gateway that knows neither field still answers instead of failing every call.
+ * Sends a generate request with the fields the endpoint still accepts, and gives one of them up each
+ * time the endpoint refuses the shape, so a gateway that knows neither field still answers.
  */
 const generateWithFields = Effect.fn("TextGenerator.generateWithFields")(function* <A>(
   connection: TextGeneratorConnection,
   model: string,
   fields: ReadonlyArray<OptionalField>,
+  cap: number,
   build: (enabled: ReadonlySet<OptionalField>) => HttpClientRequest.HttpClientRequest,
   decode: (body: unknown) => Effect.Effect<A, TextGeneratorRequestError>,
   read: (reply: A) => Effect.Effect<string, TextGeneratorRequestError>,
 ) {
   const { label } = connection;
   const key = `${connection.baseUrl}\n${model}`;
-  for (const rung of fieldLadder(key, fields).slice(0, -1)) {
-    const enabled = new Set(rung);
+  const enabled = acceptedFields(key, fields, cap);
+  for (;;) {
     const { status, body } = yield* fetchBody(label, build(enabled));
     if (status >= 200 && status < 300) {
       return yield* read(yield* decode(body));
     }
-    if (!PARAM_REJECTION_STATUSES.has(status)) {
-      return yield* refusedBody(label, status, body);
+    const refusal = refusedBody(label, status, body);
+    const culprit = PARAM_REJECTION_STATUSES.has(status)
+      ? blamedField(refusal.detail, enabled)
+      : undefined;
+    if (culprit === undefined) {
+      return yield* refusal;
     }
-    rememberRefused(key, enabled.has("reasoning") ? "reasoning" : "outputCap");
+    rememberRefused(key, fieldToken(culprit, cap));
+    enabled.delete(culprit);
   }
-  // The last shape sends no field an endpoint could refuse, so its reply or its refusal is final.
-  const { status, body } = yield* fetchBody(label, build(new Set()));
-  if (status >= 200 && status < 300) {
-    return yield* read(yield* decode(body));
-  }
-  return yield* refusedBody(label, status, body);
 });
 
 const withTimeout =
@@ -279,16 +298,18 @@ const openAICompatible: TextGeneratorDriver = {
   generate: (connection, model, prompt, call) => {
     const { label } = connection;
     const url = endpoint(connection, "/chat/completions");
+    const cap = outputTokens(call);
     return generateWithFields(
       connection,
       model,
       OPENAI_FIELDS,
+      cap,
       (enabled) => {
         const body: Record<string, unknown> = {
           model,
           messages: [{ role: "user", content: prompt }],
         };
-        if (enabled.has("outputCap")) body.max_tokens = outputTokens(call);
+        if (enabled.has("outputCap")) body.max_tokens = cap;
         if (enabled.has("reasoning")) body.reasoning_effort = "minimal";
         let request = HttpClientRequest.post(url).pipe(HttpClientRequest.bodyJsonUnsafe(body));
         if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
@@ -356,14 +377,16 @@ const anthropic: TextGeneratorDriver = {
   generate: (connection, model, prompt, call) => {
     const { label } = connection;
     const url = endpoint(connection, "/messages");
+    const cap = Math.min(outputTokens(call), ANTHROPIC_MAX_OUTPUT_TOKENS);
     return generateWithFields(
       connection,
       model,
       ANTHROPIC_FIELDS,
+      cap,
       (enabled) => {
         const body: Record<string, unknown> = {
           model,
-          max_tokens: Math.min(outputTokens(call), ANTHROPIC_MAX_OUTPUT_TOKENS),
+          max_tokens: cap,
           messages: [{ role: "user", content: prompt }],
         };
         if (enabled.has("reasoning")) body.thinking = { type: "disabled" };
