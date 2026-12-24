@@ -31,6 +31,7 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 import { formatThreadTitleContext } from "@t3tools/provider-core/server/threadTitleContext";
 import {
+  MAX_THREAD_TITLE_SUBJECT_CODE_POINTS,
   rejectThreadTitleSubject,
   stripThreadTitlePrefix,
 } from "@t3tools/provider-core/server/textGenerationUtils";
@@ -246,17 +247,25 @@ const make = Effect.gen(function* () {
         modelSelection: settings.textGenerationModelSelection,
         projectId: projection.thread.projectId,
       });
-      const rejection = rejectThreadTitleSubject(result.title);
+      // Strip before judging: an echoed date is about to be replaced by the server's own, so it
+      // must not spend any of the subject's room. A subject has that room to earn only next to a
+      // stamp, so an unstamped thread keeps whatever upstream's sanitizer fits, while prose,
+      // headings and echoed instructions are refused either way.
+      const stamped = settings.threadTitlePrefix !== "none";
+      const subject = stamped ? stripThreadTitlePrefix(result.title) : result.title;
+      const rejection = rejectThreadTitleSubject(
+        subject,
+        stamped ? MAX_THREAD_TITLE_SUBJECT_CODE_POINTS : undefined,
+      );
       if (rejection !== undefined) {
         return { status: "failed" as const, message: rejection };
       }
-      const generatedTitle = result.title.trim();
-      // A placeholder answer is no rename, and a stamped one must not double the date the model gave.
+      const generatedTitle = subject.trim();
+      // A placeholder answer is no rename, however the model phrased it.
       if (generatedTitle === "New thread") return { status: "unchanged" as const };
-      const nextTitle =
-        settings.threadTitlePrefix === "none"
-          ? result.title
-          : `${threadTitleDatePrefix(projection.thread.createdAt)}${TITLE_PREFIX_SEPARATOR}${stripThreadTitlePrefix(generatedTitle)}`;
+      const nextTitle = stamped
+        ? `${threadTitleDatePrefix(projection.thread.createdAt)}${TITLE_PREFIX_SEPARATOR}${generatedTitle}`
+        : result.title;
       return input.kind.type === "regenerate" && nextTitle.trim() === projection.thread.title.trim()
         ? { status: "unchanged" as const }
         : { status: "renamed" as const, title: nextTitle };

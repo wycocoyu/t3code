@@ -50,9 +50,11 @@ export function sanitizePrTitle(raw: string): string {
 
 const MAX_THREAD_TITLE_CHARS = 120;
 
-/** A date the model prepends although it was only asked for the subject. */
-const LEADING_TITLE_DATE =
-  /^\s*(?:\[\s*)?(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}|\d{4})\s*(?:\])?\s*(?=$|\s|[|｜:：–—·•-])/u;
+/** A date the model prepends, in a shape the server's own convention uses. */
+const BRACKETED_TITLE_DATE = /^\[\s*([^\]]{1,10})\s*\]\s*(?:[|｜:：–—·•-]|\s|$)/u;
+const SPOKEN_TITLE_DATE =
+  /^(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}\/\d{1,2})\s*(?:[|｜:：–—·•-]|\s|$)/u;
+const PIPED_TITLE_DATE = /^(\d{4})\s*[|｜]/u;
 const TITLE_SEPARATOR_RUN = /^[\s|｜:：–—·•-]+/u;
 const DATE_FIELD = /^\d{1,2}$/u;
 
@@ -69,16 +71,18 @@ function looksLikeCalendarDate(token: string): boolean {
 }
 
 /**
- * The subject on its own, without a date or separator the model added. The server keeps the prefix,
- * so an unstripped answer would store `1224 | 1224 | Fix login`.
+ * The subject on its own, without a date the model wrote the way the server stamps one. Only a
+ * bracketed date, a pipe, or a spelled-out date counts, so `1230 sync meeting notes` stays whole.
  */
 export function stripThreadTitlePrefix(raw: string): string {
   const subject = raw.trim();
-  const match = LEADING_TITLE_DATE.exec(subject);
-  const rest =
-    match !== null && looksLikeCalendarDate(match[1] ?? "")
-      ? subject.slice(match[0].length).replace(TITLE_SEPARATOR_RUN, "")
-      : subject.replace(/^[|｜][\s:：]*/u, "");
+  for (const pattern of [BRACKETED_TITLE_DATE, SPOKEN_TITLE_DATE, PIPED_TITLE_DATE]) {
+    const match = pattern.exec(subject);
+    if (match === null || !looksLikeCalendarDate(match[1] ?? "")) continue;
+    const rest = subject.slice(match[0].length).replace(TITLE_SEPARATOR_RUN, "");
+    return rest.trim().length === 0 ? subject : rest.trim();
+  }
+  const rest = subject.replace(/^[|｜][\s:：]*/u, "");
   return rest.trim().length === 0 ? subject : rest.trim();
 }
 
@@ -90,25 +94,27 @@ const REJECTED_TITLE_SUBJECTS: ReadonlyArray<readonly [RegExp, string]> = [
   [/^##/u, "a Markdown heading"],
   [/^(?:user|assistant|agent|human|system|用户|助手|回复|模型)\s*[:：]/iu, "a role label"],
   [/^title\s*[:：]/iu, "a meta prefix"],
-  [/^the\s+title\s+(?:is|should|must)\b/iu, "a meta prefix"],
   [/^(?:标题|题目)\s*[:：]/u, "a meta prefix"],
   [/^(?:根据|基于)对话/u, "a meta prefix"],
   [/^(?:based on|according to) the (?:conversation|thread)\b/iu, "a meta prefix"],
   [/^(?:subject|outcome)\s*[:：]/iu, "an echoed instruction"],
   [/^editorial\s+rules?\b/iu, "an echoed instruction"],
   [/^return\s+json\b/iu, "an echoed instruction"],
-  [
-    /^(?:generate|regenerate|rewrite|write|create|suggest|provide|propose)\b.{0,40}\btitle\b/iu,
-    "an echoed instruction",
-  ],
-  [/^(?:here|this)\s+(?:is|'s)\b.{0,30}\btitle\b/iu, "an echoed instruction"],
+  [/^generate a title that will help\b/iu, "an echoed instruction"],
+  [/^regenerate the title for an existing t3 code thread/iu, "an echoed instruction"],
 ];
 
 /**
  * Why a generated title cannot be a thread subject, or undefined when it can. Rejecting keeps the
  * thread's current title, since a half-truncated answer still reads as if it were meant.
+ *
+ * `maxSubjectCodePoints` is optional because only the dated convention asks for a short subject:
+ * an unstamped thread keeps whatever upstream's sanitizer can fit.
  */
-export function rejectThreadTitleSubject(raw: string): string | undefined {
+export function rejectThreadTitleSubject(
+  raw: string,
+  maxSubjectCodePoints?: number,
+): string | undefined {
   if (
     raw
       .trim()
@@ -123,8 +129,8 @@ export function rejectThreadTitleSubject(raw: string): string | undefined {
   const subject = sanitizeThreadTitle(raw);
   const rejection = REJECTED_TITLE_SUBJECTS.find(([pattern]) => pattern.test(subject));
   if (rejection !== undefined) return `The model returned ${rejection[1]}.`;
-  if ([...subject].length > MAX_THREAD_TITLE_SUBJECT_CODE_POINTS) {
-    return `The model returned a title longer than ${MAX_THREAD_TITLE_SUBJECT_CODE_POINTS} characters.`;
+  if (maxSubjectCodePoints !== undefined && [...subject].length > maxSubjectCodePoints) {
+    return `The model returned a title longer than ${maxSubjectCodePoints} characters.`;
   }
   return undefined;
 }
