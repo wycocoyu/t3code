@@ -22,6 +22,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { useClientSettings } from "../../hooks/useSettings";
 import { ModelPickerContent, resolveModelPickerSelectedModel } from "./ModelPickerContent";
 import { retainedModelWhileProviderLocked } from "./ProviderModelPicker.logic";
 import { ChatGptSharingControl } from "./ChatGptSharingControl";
@@ -249,6 +250,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     window.requestAnimationFrame(() => focusEffort("levels"));
   };
 
+  // The trigger label already names the provider, so a hidden mark costs nothing here.
+  const hiddenMarkDrivers = useClientSettings((settings) => settings.hiddenProviderMarkDrivers);
   const shortcutLabel = props.keybindings
     ? shortcutLabelForCommand(props.keybindings, "modelPicker.toggle")
     : null;
@@ -272,6 +275,12 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         : selection.model,
     };
   });
+  const visibleIconEntries =
+    props.triggerLabel === undefined
+      ? (selectedEntries?.filter(
+          (selection) => selection.entry && !hiddenMarkDrivers.includes(selection.entry.driverKind),
+        ) ?? null)
+      : null;
   const multipleLabel = selectedEntries
     ? selectedEntries.length === 0
       ? gt`Choose models`
@@ -418,13 +427,13 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         <span
           className={cn("flex min-w-0 flex-1 items-center", size === "xs" ? "gap-1" : "gap-1.5")}
         >
-          {selectedEntries && props.triggerLabel === undefined ? (
+          {visibleIconEntries && visibleIconEntries.length > 0 ? (
             <span
               data-chat-provider-model-picker-icon
               className="flex shrink-0 items-center -space-x-1"
               aria-hidden="true"
             >
-              {selectedEntries
+              {visibleIconEntries
                 .slice(0, 3)
                 .map((selection) =>
                   selection.entry ? (
@@ -440,13 +449,15 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
                     />
                   ) : null,
                 )}
-              {selectedEntries.length > 3 ? (
+              {visibleIconEntries.length > 3 ? (
                 <span className="relative z-30 flex size-4 items-center justify-center rounded-full bg-(--chat-composer-glass-surface,var(--background)) text-3xs ring-2 ring-(--chat-composer-glass-surface,var(--background))">
-                  +{selectedEntries.length - 3}
+                  +{visibleIconEntries.length - 3}
                 </span>
               ) : null}
             </span>
-          ) : activeEntry && props.triggerLabel === undefined ? (
+          ) : activeEntry &&
+            props.triggerLabel === undefined &&
+            !hiddenMarkDrivers.includes(activeEntry.driverKind) ? (
             // Narrow compacted composers hide the provider icon before truncating the name.
             <span data-chat-provider-model-picker-icon className="contents">
               <ProviderInstanceIcon

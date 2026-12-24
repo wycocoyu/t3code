@@ -46,6 +46,8 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function extensionStatusBannerItem(
   statuses: NonNullable<OrchestrationV2ProviderSession["extensionStatuses"]>,
+  onDismiss?: () => void,
+  resolve: MessageResolver = mSource,
 ): ComposerBannerStackItem | null {
   if (statuses.length === 0) return null;
   return {
@@ -53,6 +55,7 @@ export function extensionStatusBannerItem(
     variant: "default",
     icon: <span>▸</span>,
     title: <output>{`Pi · ${statuses.map((status) => status.text).join(" · ")}`}</output>,
+    ...(onDismiss ? { dismissLabel: resolve(msg("Dismiss Pi extension status")), onDismiss } : {}),
   };
 }
 

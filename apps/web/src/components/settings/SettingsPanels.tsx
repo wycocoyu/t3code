@@ -571,6 +571,12 @@ export function useSettingsRestore(onRestored?: () => void) {
     DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip
       ? [gt`Composer context`]
       : []),
+    ...(!Equal.equals(
+      settings.hiddenProviderMarkDrivers,
+      DEFAULT_UNIFIED_SETTINGS.hiddenProviderMarkDrivers,
+    )
+      ? [gt`Provider marks`]
+      : []),
     ...(settings.sharedPanelWidth !== DEFAULT_UNIFIED_SETTINGS.sharedPanelWidth
       ? [gt`Shared panel width`]
       : []),
@@ -742,6 +748,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       notificationsOnlyWhenNeeded: DEFAULT_UNIFIED_SETTINGS.notificationsOnlyWhenNeeded,
       wordWrap: DEFAULT_UNIFIED_SETTINGS.wordWrap,
       persistComposerContextStrip: DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip,
+      hiddenProviderMarkDrivers: DEFAULT_UNIFIED_SETTINGS.hiddenProviderMarkDrivers,
       sharedPanelWidth: DEFAULT_UNIFIED_SETTINGS.sharedPanelWidth,
       diffFilesCollapsed: DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed,
       diffIgnoreWhitespace: DEFAULT_UNIFIED_SETTINGS.diffIgnoreWhitespace,
