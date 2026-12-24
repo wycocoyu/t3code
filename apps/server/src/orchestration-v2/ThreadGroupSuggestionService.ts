@@ -158,6 +158,8 @@ const make = Effect.gen(function* () {
       proposal.threadIds.length < MIN_THREADS_PER_GROUP_SUGGESTION ||
       proposal.threadIds.length > MAX_THREADS_PER_GROUP_SUGGESTION ||
       threadIds.length !== proposal.threadIds.length ||
+      // A repeated id would group one thread and still be counted as a pair by anything reading the list.
+      new Set(proposal.threadIds).size !== proposal.threadIds.length ||
       proposal.confidence < MIN_GROUP_SUGGESTION_CONFIDENCE ||
       name.length === 0 ||
       name.length > GROUP_NAME_MAX_LENGTH ||
