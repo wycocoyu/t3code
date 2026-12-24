@@ -237,6 +237,130 @@ const PILOT_SCRIPT: &str = r##"
       return;
     }
 
+    if (MODE === "suggest") {
+      // Grouping proposals, read and answered through the real sidebar. The switch is off by
+      // default and the model row is rendered inside it, so this reads the row, turns it on, and
+      // then waits for the background pass to leave a proposal on a thread.
+      const rows = () => [...document.querySelectorAll("[data-thread-item]")];
+      const rowText = (el) => (el.innerText || "").replace(/\s+/g, " ").trim().slice(0, 60);
+      let rowWait = 0;
+      while (rowWait <= 30000 && rows().length < 2) {
+        await sleep(1000);
+        rowWait += 1000;
+      }
+      step(
+        "01-rows",
+        "count=" + rows().length + "|waited=" + rowWait + "|" +
+          rows().slice(0, 3).map(rowText).join(" || ").slice(0, 300),
+      );
+      if (rows().length < 2) {
+        step("01b-abort", "NEED TWO THREAD ROWS");
+        return;
+      }
+
+      const settingsRow = (label) =>
+        [...document.querySelectorAll("[data-slot=settings-row]")].some((el) =>
+          label.test(el.innerText || ""),
+        );
+      const switchFor = (label) =>
+        [...document.querySelectorAll('[role="switch"], button[aria-checked]')].find((el) => {
+          const row = el.closest("[data-slot=settings-row]");
+          return Boolean(row) && label.test(row.innerText || "");
+        });
+      // The shell boots in Chinese, so match both locales for every label below.
+      const groupLabel = /会话分组建议|Thread grouping suggestions/i;
+      location.hash = "#/settings/labs";
+      let sw = null;
+      let hasRow = false;
+      for (let i = 0; i < 15; i++) {
+        await sleep(2000);
+        hasRow = settingsRow(groupLabel);
+        sw = switchFor(groupLabel);
+        if (sw) break;
+      }
+      step(
+        "02-switch",
+        "row=" + hasRow + "|checked=" + (sw ? String(sw.getAttribute("aria-checked")) : "NONE"),
+      );
+      if (!sw) {
+        step("02b-labs", text().slice(0, 600));
+        return;
+      }
+      if (sw.getAttribute("aria-checked") !== "true") {
+        sw.click();
+        await sleep(2500);
+        step("02c-turned-on", "checked=" + String(sw.getAttribute("aria-checked")));
+      }
+
+      // The model row only exists while the switch is on, and it lives on this Labs page rather
+      // than the threads page: the row it follows is a Labs row.
+      const modelTrigger = () =>
+        [...document.querySelectorAll('[role="combobox"], button[aria-haspopup="listbox"], select')].find(
+          (el) =>
+            /分组建议模型|Grouping suggestion model/i.test(
+              (el.getAttribute("aria-label") || "") + " " + (el.textContent || ""),
+            ),
+        );
+      const trigger = modelTrigger();
+      step(
+        "03-model",
+        trigger
+          ? "found:" + (trigger.textContent || "").trim().slice(0, 60)
+          : "NO CONTROL seen=" +
+            [...document.querySelectorAll('[role="combobox"]')]
+              .map((el) => (el.getAttribute("aria-label") || "").slice(0, 24))
+              .filter(Boolean)
+              .join(",")
+              .slice(0, 200),
+      );
+
+      location.hash = "#/";
+      const note = () => document.querySelector("[data-group-suggestion]");
+      const begin = Date.now();
+      let found = null;
+      while (Date.now() - begin < 180000) {
+        found = note();
+        if (found) break;
+        await sleep(3000);
+      }
+      step(
+        "04-proposal",
+        found ? "found:" + (found.innerText || "").replace(/\s+/g, " ").trim().slice(0, 220) : "NONE",
+      );
+      if (!found) return;
+
+      const host = found.closest("[data-thread-item]") ?? rows()[0];
+      const r = host.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + Math.min(60, r.width / 2), r.y + r.height / 2) ?? host;
+      hit.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.x + 60, clientY: r.y + r.height / 2, button: 2 }),
+      );
+      await sleep(1500);
+      const menuItems = () =>
+        [...document.querySelectorAll('[role="menuitem"], [role="menu"] [aria-haspopup]')]
+          .map((m) => (m.textContent || "").trim().slice(0, 28))
+          .filter(Boolean);
+      step("05-menu", menuItems().join(" | ").slice(0, 400));
+
+      // Match the entry against the chip's own text rather than a word list, so it still lands in
+      // whichever language the shell boots in.
+      const wanted = (found.querySelector("button")?.textContent || "").trim().slice(0, 24);
+      const accept = [...document.querySelectorAll('[role="menuitem"]')].find((m) =>
+        wanted ? (m.textContent || "").includes(wanted) : /Group as|归入/i.test(m.textContent || ""),
+      );
+      step("06-accepted", accept ? "clicking:" + (accept.textContent || "").trim().slice(0, 48) : "NO ACCEPT ENTRY|wanted=" + wanted);
+      if (!accept) return;
+      accept.click();
+      await sleep(5000);
+      step(
+        "06b-after",
+        "groups=" + document.querySelectorAll('[data-sidebar-row^="group:"]').length +
+          "|proposal=" + (note() ? "STILL THERE" : "gone") +
+          "|rows=" + rows().length,
+      );
+      return;
+    }
+
     if (MODE === "reply") {
       // Send into an EXISTING thread. The thread mode always lands on the new-session composer, so
       // this opens the first sidebar thread first and then writes into that thread's own composer.
