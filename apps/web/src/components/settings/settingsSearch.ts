@@ -513,6 +513,12 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/appearance",
   },
   {
+    id: "provider-marks",
+    title: msg("Provider marks"),
+    to: "/settings/appearance",
+    searchTerms: [msg("hide logo icon mark pi codex claude ugly model picker sidebar")],
+  },
+  {
     id: "shared-panel-width",
     title: msg("Shared panel width"),
     to: "/settings/appearance",

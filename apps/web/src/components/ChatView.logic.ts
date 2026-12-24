@@ -954,6 +954,17 @@ export function isBranchMismatchDismissedForSession(key: string | null): boolean
   return key !== null && sessionDismissedBranchMismatchKeys.has(key);
 }
 
+// An extension's status text is the extension's own; one dismissal silences the strip for the session.
+let extensionStatusHiddenForSession = false;
+
+export function hideExtensionStatusForSession(): void {
+  extensionStatusHiddenForSession = true;
+}
+
+export function isExtensionStatusHiddenForSession(): boolean {
+  return extensionStatusHiddenForSession;
+}
+
 // Remember non-Git checkouts to avoid flashing the branch strip before delayed Git status arrives.
 const sessionCheckoutIsRepo = new Map<string, boolean>();
 

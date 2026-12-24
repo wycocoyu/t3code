@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import { useState } from "react";
+import * as Equal from "effect/Equal";
 import { msg, useGT, useMessages, type Msg } from "gt-react";
 import {
   DEFAULT_ENVIRONMENT_IDENTIFICATION_MODE,
@@ -34,6 +35,8 @@ import {
   SettingsSection,
 } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
+import { providerClients } from "./providerDriverMeta";
+import { cn } from "~/lib/utils";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { PanelAnimationsPreview } from "./PanelAnimationsPreview";
 import { TypographySection } from "./TypographySettings";
@@ -549,6 +552,54 @@ export function AppearanceSettingsPanel() {
                 }
                 aria-label={gt`Keep composer context visible in active threads`}
               />
+            }
+          />
+          <SettingsRow
+            {...searchableSetting("provider-marks")}
+            description={gt`Hide a provider's mark everywhere; its initials take its place.`}
+            resetAction={
+              !Equal.equals(
+                settings.hiddenProviderMarkDrivers,
+                DEFAULT_UNIFIED_SETTINGS.hiddenProviderMarkDrivers,
+              ) ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset hidden provider marks to default`}
+                  onClick={() =>
+                    updateSettings({
+                      hiddenProviderMarkDrivers: DEFAULT_UNIFIED_SETTINGS.hiddenProviderMarkDrivers,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <span className="flex flex-wrap items-center justify-end gap-1">
+                {providerClients.definitions.map((definition) => {
+                  const shown = !settings.hiddenProviderMarkDrivers.includes(definition.driverKind);
+                  return (
+                    <button
+                      key={definition.driverKind}
+                      type="button"
+                      aria-pressed={shown}
+                      onClick={() =>
+                        updateSettings({
+                          hiddenProviderMarkDrivers: shown
+                            ? [...settings.hiddenProviderMarkDrivers, definition.driverKind]
+                            : settings.hiddenProviderMarkDrivers.filter(
+                                (driverKind) => driverKind !== definition.driverKind,
+                              ),
+                        })
+                      }
+                      className={cn(
+                        "rounded-full border border-border px-2 py-1 text-2xs leading-none",
+                        shown ? "text-foreground" : "text-muted-foreground line-through",
+                      )}
+                    >
+                      {definition.label}
+                    </button>
+                  );
+                })}
+              </span>
             }
           />
         </AdvancedSettings>

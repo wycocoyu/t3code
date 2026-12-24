@@ -20,6 +20,7 @@ import {
 } from "../Icons";
 
 import { cn } from "~/lib/utils";
+import { useClientSettings } from "../../hooks/useSettings";
 import { providerClients } from "../settings/providerDriverMeta";
 import { ProviderPackageIcon } from "./ProviderPackageIcon";
 import {
@@ -119,6 +120,8 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
         "--provider-accent-foreground": providerAccentForegroundColor(accentColor),
       } as CSSProperties)
     : undefined;
+  const hiddenMarkDrivers = useClientSettings((settings) => settings.hiddenProviderMarkDrivers);
+  const markHidden = hiddenMarkDrivers.includes(props.driverKind);
   const badgeContent = props.badgeContent ?? "initials";
   const iconClassName = cn(props.size === "compact" && "size-3.5", props.iconClassName);
   const isAcpRegistry = props.driverKind === "acpRegistry";
@@ -211,13 +214,13 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
             <OpenAI className="size-2" />
           </span>
         </span>
-      ) : packageIcon ? (
+      ) : !markHidden && packageIcon ? (
         <ProviderPackageIcon
           icon={packageIcon}
           className={cn("size-5 shrink-0", iconClassName)}
           aria-hidden
         />
-      ) : Icon ? (
+      ) : !markHidden && Icon ? (
         <Icon className={cn("size-5 shrink-0", iconClassName)} aria-hidden />
       ) : (
         <span

@@ -16,6 +16,10 @@ To replace the desktop interface with your own build or try live edits, see [Cus
 
 Git-backed projects show branch and worktree controls below the composer before the first message. Turn on **Settings → Appearance → Composer context** (web and desktop) to keep those controls visible after the thread starts.
 
+## Provider marks
+
+Thread rows, the model picker, and the usage pages lead with each provider's mark. Under **Settings → Appearance → Provider marks** (web and desktop), click a provider to hide its mark everywhere and its initials take its place. The composer's model picker drops the mark entirely instead, since its label already names the provider. Pi starts hidden.
+
 ## Math
 
 Turn on **Settings → Appearance → Render math** (per device) to render LaTeX in agent replies and Markdown previews on web, desktop, and mobile.
