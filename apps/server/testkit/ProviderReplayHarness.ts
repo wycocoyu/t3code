@@ -37,6 +37,7 @@ import * as ProviderInstanceRegistry from "../src/provider/ProviderInstanceRegis
 import * as ServerSettings from "../src/serverSettings.ts";
 import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
+import * as TextGenerators from "../src/textGeneration/TextGenerators.ts";
 import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
 import {
@@ -221,6 +222,11 @@ export interface ProviderReplayLayerOptions {
   /** Answers title generation; a test that queues one and leaves this out fails loudly. */
   readonly textGeneration?: Partial<TextGeneration.TextGeneration["Service"]>;
   /**
+   * Overrides a text generator runner, for a task that reaches a model API through `runner(id)` rather
+   * than one of the six typed methods. Absent means the real generators configured in settings.
+   */
+  readonly textGenerators?: Partial<TextGenerators.TextGenerators["Service"]>;
+  /**
    * Provides `ProviderContinuationRequests` in place of the live queue, such as to record what the
    * orchestrator offers. It is a reference, so the layer's type cannot name it.
    */
@@ -369,12 +375,23 @@ export function layerWithRegistry<Error>(
     CommandOutputRecorder.layer.pipe(
       Layer.provide(Layer.merge(RuntimeLayer.layerEventSink, ProjectionStore.layer)),
     ),
-    (options.textGeneration === undefined
+    // An override sits on top of the real layers, so a test can name a model answer without a provider:
+    // `textGeneration` replaces the six typed jobs, `textGenerators` the generic runner seam a task calls
+    // through `runner(instanceId)`. Both are merged, so one option cannot hide the other.
+    (options.textGeneration === undefined && options.textGenerators === undefined
       ? TextGeneration.layer
-      : Layer.effect(
-          TextGeneration.TextGeneration,
-          Effect.map(TextGeneration.TextGeneration, (real) =>
-            TextGeneration.TextGeneration.of({ ...real, ...options.textGeneration }),
+      : Layer.mergeAll(
+          Layer.effect(
+            TextGeneration.TextGeneration,
+            Effect.map(TextGeneration.TextGeneration, (real) =>
+              TextGeneration.TextGeneration.of({ ...real, ...options.textGeneration }),
+            ),
+          ),
+          Layer.effect(
+            TextGenerators.TextGenerators,
+            Effect.map(TextGenerators.TextGenerators, (real) =>
+              TextGenerators.TextGenerators.of({ ...real, ...options.textGenerators }),
+            ),
           ),
         ).pipe(Layer.provide(TextGeneration.layer))
     ).pipe(

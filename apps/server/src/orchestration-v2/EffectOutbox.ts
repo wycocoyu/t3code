@@ -2,11 +2,13 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  IsoDateTime,
   MessageId,
   ModelSelection,
   NodeId,
   NonNegativeInt,
   OrchestrationV2ProviderThread,
+  ProjectId,
   ProviderSessionId,
   RunAttemptId,
   ProviderApprovalDecision,
@@ -15,6 +17,7 @@ import {
   ProviderTurnId,
   RunId,
   RuntimeRequestId,
+  ThreadGroupSuggestionId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -144,6 +147,17 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     type: Schema.Literal("delegated-tasks.stop"),
     reason: Schema.optional(Schema.String),
   }),
+  // A grouping pass runs after a project goes quiet; both are the server's own work, replay-safe.
+  Schema.Struct({
+    type: Schema.Literal("thread-group-suggestions.pass"),
+    projectId: ProjectId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread-group-suggestions.dismiss"),
+    suggestionId: ThreadGroupSuggestionId,
+    threadIds: Schema.Array(ThreadId),
+    dismissedAt: IsoDateTime,
+  }),
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;
 
@@ -158,6 +172,8 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "attachment.cleanup",
   "thread-content.purge",
   "thread-title.generate",
+  "thread-group-suggestions.pass",
+  "thread-group-suggestions.dismiss",
   "delegated-tasks.stop",
 ] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
 
@@ -187,6 +203,8 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   "provider-turn.steer": "turns",
   "provider-runtime.continue": "turns",
   "thread-title.generate": "titles",
+  "thread-group-suggestions.pass": "titles",
+  "thread-group-suggestions.dismiss": "housekeeping",
   "checkpoint.capture": "housekeeping",
   "provider-thread.rollback": "housekeeping",
   "scheduled-tasks.cleanup": "housekeeping",

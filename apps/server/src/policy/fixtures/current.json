@@ -137,6 +137,8 @@
     },
     "textGenerators": { "value": {}, "locked": true },
     "threadGroupsEnabled": { "value": false, "locked": true },
+    "threadGroupSuggestionModelSelection": { "value": null, "locked": true },
+    "threadGroupSuggestionsEnabled": { "value": false, "locked": true },
     "threadTitleInstructions": { "value": "", "locked": true },
     "threadTitlePrefix": { "value": "none", "locked": true },
     "usageHistoryRetentionDays": { "value": 92, "locked": true },

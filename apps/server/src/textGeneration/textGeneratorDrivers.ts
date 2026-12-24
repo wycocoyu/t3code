@@ -24,8 +24,8 @@ export class TextGeneratorRequestError extends Schema.TaggedError<TextGeneratorR
   { detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {}
 
-/** What a generate call is for: the runner's operation, or the one-request probe in Settings. */
-export type TextGeneratorCall = Operation | "probe";
+/** What a generate call is for: the runner's operation, the grouping pass, or the one-request probe in Settings. */
+export type TextGeneratorCall = Operation | "groupThreads" | "probe";
 
 /** The largest reply each call may ask for, sized to the answer that operation writes. */
 const OUTPUT_TOKENS: Partial<Record<TextGeneratorCall, number>> = {
@@ -34,6 +34,8 @@ const OUTPUT_TOKENS: Partial<Record<TextGeneratorCall, number>> = {
   generateCommitMessage: 2_048,
   generatePrContent: 4_096,
   generateTranscriptionPostProcessing: 16_384,
+  // A grouping answer is a short JSON array of labels and ids, never prose.
+  groupThreads: 2_048,
   probe: 2_048,
 };
 /** Only reachable if a new operation starts coming through here; review guide never does. */
