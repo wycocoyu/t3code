@@ -77,7 +77,7 @@ const FIELD_MEMORY_TTL_MILLIS = 10 * 60 * 1000;
 
 /**
  * Per base URL and model: the fields that endpoint refused, each remembered at the size it was asked
- * for, so refusing 16384 tokens does not stop a call that only wants 512 from being capped.
+ * for, so refusing 16384 tokens does not stop a call that only wants 1024 from being capped.
  */
 const refusedFields = new Map<string, { readonly tokens: Set<string>; readonly until: number }>();
 
