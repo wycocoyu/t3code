@@ -227,6 +227,23 @@ describe("ThreadGroupSuggestionService", () => {
     }).pipe(Effect.provide(harness.layer));
   });
 
+  it.effect("drops a proposal that names one thread twice", () => {
+    const harness = makeHarness({
+      settings: passSettings,
+      reply: groupsReply({ ids: ["thread:d1", "thread:d1"], confidence: 0.95 }),
+    });
+    return Effect.gen(function* () {
+      const threadD1 = yield* createThread("dup:create:d1", "thread:d1");
+      const threadD2 = yield* createThread("dup:create:d2", "thread:d2");
+      yield* runPass("dup:pass");
+
+      // Two of the same thread is not a group: it would read as a pair and group one row on accept.
+      assert.equal(harness.calls.length, 1);
+      assert.equal((yield* shellOf(threadD1)).groupSuggestion, undefined);
+      assert.equal((yield* shellOf(threadD2)).groupSuggestion, undefined);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
   it.effect("never offers a dismissed proposal again", () => {
     const harness = makeHarness({
       settings: passSettings,

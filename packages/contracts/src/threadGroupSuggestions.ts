@@ -27,6 +27,15 @@ const SuggestionGroupName = TrimmedNonEmptyString.check(
 );
 
 /**
+ * One thread listed twice is not a group of two. Anything counting the list, such as the sidebar's member
+ * count, would overstate it, and an id derived from it would name a different group than the same set once.
+ */
+const isDistinctThreadIds = Schema.makeFilter(
+  (threadIds: ReadonlyArray<ThreadId>) => new Set(threadIds).size === threadIds.length,
+  { expected: "an array without a repeated thread id" },
+);
+
+/**
  * A proposal to group threads, written by a background pass and acted on only by a human.
  *
  * `id` must be derived from `threadIds` alone, never from the pass that found them: a dismissal is
@@ -38,6 +47,7 @@ export const ThreadGroupSuggestion = Schema.Struct({
   threadIds: Schema.Array(ThreadId).check(
     Schema.isMinLength(MIN_THREADS_PER_GROUP_SUGGESTION),
     Schema.isMaxLength(MAX_THREADS_PER_GROUP_SUGGESTION),
+    isDistinctThreadIds,
   ),
   reason: TrimmedNonEmptyString.check(
     Schema.isMaxLength(GROUP_SUGGESTION_REASON_MAX_LENGTH),

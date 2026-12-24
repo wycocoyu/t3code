@@ -116,6 +116,21 @@ describe("ThreadGroupSuggestion", () => {
     expect(() => decodeSuggestion({ ...suggestion, threadIds: ["thread:alpha"] })).toThrow();
   });
 
+  it("rejects a thread listed twice, which is one thread rather than a group of two", () => {
+    expect(() =>
+      decodeSuggestion({ ...suggestion, threadIds: ["thread:alpha", "thread:alpha"] }),
+    ).toThrow();
+    expect(() =>
+      decodeSuggestion({
+        ...suggestion,
+        threadIds: ["thread:beta", "thread:beta", "thread:alpha"],
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeSuggestion({ ...suggestion, threadIds: ["thread:alpha", "thread:beta"] }),
+    ).not.toThrow();
+  });
+
   it("rejects more members than one proposal may claim", () => {
     const threadIds = Array.from(
       { length: MAX_THREADS_PER_GROUP_SUGGESTION + 1 },
