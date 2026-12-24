@@ -68,7 +68,14 @@ function makeGenerator(reply: () => unknown) {
   return { calls, runner };
 }
 
-function makeHarness(options: { readonly reply?: () => unknown; readonly settings?: object } = {}) {
+function makeHarness(
+  options: {
+    readonly reply?: () => unknown;
+    readonly settings?: object;
+    /** Stands in for a selection naming an agent provider, which no text generator runner serves. */
+    readonly noRunner?: boolean;
+  } = {},
+) {
   const layerDatabase = SqlitePersistence.layerMemory;
   const generator = makeGenerator(options.reply ?? groupsReply());
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
@@ -77,7 +84,9 @@ function makeHarness(options: { readonly reply?: () => unknown; readonly setting
     {
       databaseLayer: layerDatabase,
       runEffectWorker: false,
-      textGenerators: { runner: () => Effect.succeed(generator.runner) },
+      textGenerators: {
+        runner: () => Effect.succeed(options.noRunner === true ? undefined : generator.runner),
+      },
       ...(options.settings === undefined ? {} : { settings: options.settings }),
     },
   );
@@ -224,6 +233,32 @@ describe("ThreadGroupSuggestionService", () => {
       const kept = yield* shellOf(keep1);
       assert.equal(kept.groupSuggestion?.confidence, 0.6);
       assert.equal((yield* shellOf(keep2)).groupSuggestion?.id, kept.groupSuggestion?.id);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("a selection no text generator serves leaves every row as it was", () => {
+    const harness = makeHarness({
+      settings: passSettings,
+      noRunner: true,
+      reply: groupsReply({ ids: ["thread:n1", "thread:n2"], confidence: 0.95 }),
+    });
+    return Effect.gen(function* () {
+      const threadN1 = yield* createThread("norunner:create:n1", "thread:n1");
+      const threadN2 = yield* createThread("norunner:create:n2", "thread:n2");
+      const before = yield* shellOf(threadN1);
+      yield* runPass("norunner:pass");
+
+      // Reading the selection is the last gate, so the model is never asked and nothing is written.
+      // The branch also logs why, which no assertion here covers: the harness pins logs to Error.
+      assert.equal(harness.calls.length, 0);
+      const after = yield* shellOf(threadN1);
+      assert.equal(after.groupSuggestion, undefined);
+      assert.equal((yield* shellOf(threadN2)).groupSuggestion, undefined);
+      assert.equal(after.group, before.group);
+      assert.equal(
+        DateTime.toEpochMillis(after.updatedAt),
+        DateTime.toEpochMillis(before.updatedAt),
+      );
     }).pipe(Effect.provide(harness.layer));
   });
 
