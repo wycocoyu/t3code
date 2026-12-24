@@ -78,8 +78,11 @@ type GroupProposal = (typeof GroupProposals.Type.groups)[number];
  * refused proposal again.
  */
 export function suggestionIdFor(threadIds: ReadonlyArray<string>): ThreadGroupSuggestionId {
+  // Deduplicated before hashing, so a refusal recorded for one set of threads suppresses that set
+  // however the model ordered or repeated it.
+  const distinct = Array.from(new Set(threadIds)).toSorted();
   const digest = NodeCrypto.createHash("sha256")
-    .update(threadIds.toSorted().join("|"))
+    .update(distinct.join("|"))
     .digest("hex")
     .slice(0, 32);
   return `gs-${digest}`;
@@ -186,7 +189,12 @@ const make = Effect.gen(function* () {
     if (!groupSuggestionPassDue(settings)) return;
 
     const project = yield* projects.get(input.projectId);
-    if (Option.isNone(project)) return;
+    if (Option.isNone(project)) {
+      yield* Effect.logInfo("Skipped thread grouping: that project is no longer open.", {
+        projectId: input.projectId,
+      });
+      return;
+    }
 
     const snapshot = yield* threads.getShellSnapshot({
       projectId: input.projectId,
@@ -196,7 +204,17 @@ const make = Effect.gen(function* () {
     const candidates = snapshot.threads
       .filter(groupSuggestionCandidate)
       .slice(0, MAX_THREADS_PER_GROUP_SUGGESTION_PASS);
-    if (candidates.length < MIN_THREADS_PER_GROUP_SUGGESTION) return;
+    if (candidates.length < MIN_THREADS_PER_GROUP_SUGGESTION) {
+      yield* Effect.logInfo("Skipped thread grouping: too few threads could join a group.", {
+        projectId: input.projectId,
+        candidates: candidates.length,
+      });
+      return;
+    }
+    yield* Effect.logInfo("Running a thread grouping pass.", {
+      projectId: input.projectId,
+      candidates: candidates.length,
+    });
 
     // The same rule titles follow: a task-specific selection first, else the general text generator.
     const selection =
@@ -237,7 +255,15 @@ const make = Effect.gen(function* () {
       outputSchema: GroupProposals,
       modelSelection: selection,
       responseTimeout: PASS_RESPONSE_TIMEOUT,
-    });
+    }).pipe(
+      // Reported and then failed like any other effect failure, so the outbox still retries it.
+      Effect.tapError((error) =>
+        Effect.logWarning("Thread grouping model call failed", {
+          projectId: input.projectId,
+          detail: error.detail,
+        }),
+      ),
+    );
 
     const dismissed = new Set<string>(yield* dismissals.dismissedIds());
     const claimed = new Set<string>();
