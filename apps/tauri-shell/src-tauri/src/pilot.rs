@@ -258,32 +258,38 @@ const PILOT_SCRIPT: &str = r##"
         return;
       }
 
-      const settingsRow = (label) =>
-        [...document.querySelectorAll("[data-slot=settings-row]")].some((el) =>
-          label.test(el.innerText || ""),
+      // Both settings controls carry their own accessible name, so the anchors do not depend on a
+      // settings-row container's innerText, which the `titles` mode note records as unreliable.
+      const byLabel = (re, selector) =>
+        [...document.querySelectorAll(selector)].find((el) =>
+          re.test(el.getAttribute("aria-label") || ""),
         );
-      const switchFor = (label) =>
-        [...document.querySelectorAll('[role="switch"], button[aria-checked]')].find((el) => {
-          const row = el.closest("[data-slot=settings-row]");
-          return Boolean(row) && label.test(row.innerText || "");
-        });
       // The shell boots in Chinese, so match both locales for every label below.
       const groupLabel = /会话分组建议|Thread grouping suggestions/i;
+      const modelLabel = /分组建议模型|Grouping suggestion model/i;
       location.hash = "#/settings/labs";
       let sw = null;
-      let hasRow = false;
       for (let i = 0; i < 15; i++) {
         await sleep(2000);
-        hasRow = settingsRow(groupLabel);
-        sw = switchFor(groupLabel);
+        sw = byLabel(groupLabel, '[role="switch"], button[aria-checked]');
         if (sw) break;
       }
-      step(
-        "02-switch",
-        "row=" + hasRow + "|checked=" + (sw ? String(sw.getAttribute("aria-checked")) : "NONE"),
-      );
+      step("02-switch", sw ? "found checked=" + String(sw.getAttribute("aria-checked")) : "NO CONTROL");
       if (!sw) {
-        step("02b-labs", text().slice(0, 600));
+        // Route and control counts, which say whether the Labs page mounted at all, rather than the
+        // body prefix, which is the sidebar on every route including this one.
+        step(
+          "02b-labs",
+          "route=" + location.hash +
+            "|settingRows=" + document.querySelectorAll("[data-slot=settings-row]").length +
+            "|switches=" + document.querySelectorAll('[role="switch"]').length +
+            "|titles=" +
+            [...document.querySelectorAll("[data-slot=settings-row] h3")]
+              .map((el) => (el.textContent || "").trim().slice(0, 20))
+              .filter(Boolean)
+              .slice(0, 10)
+              .join(","),
+        );
         return;
       }
       if (sw.getAttribute("aria-checked") !== "true") {
@@ -294,20 +300,13 @@ const PILOT_SCRIPT: &str = r##"
 
       // The model row only exists while the switch is on, and it lives on this Labs page rather
       // than the threads page: the row it follows is a Labs row.
-      const modelTrigger = () =>
-        [...document.querySelectorAll('[role="combobox"], button[aria-haspopup="listbox"], select')].find(
-          (el) =>
-            /分组建议模型|Grouping suggestion model/i.test(
-              (el.getAttribute("aria-label") || "") + " " + (el.textContent || ""),
-            ),
-        );
-      const trigger = modelTrigger();
+      const trigger = byLabel(modelLabel, '[data-slot="select-trigger"], [role="combobox"]');
       step(
         "03-model",
         trigger
           ? "found:" + (trigger.textContent || "").trim().slice(0, 60)
           : "NO CONTROL seen=" +
-            [...document.querySelectorAll('[role="combobox"]')]
+            [...document.querySelectorAll('[data-slot="select-trigger"], [role="combobox"]')]
               .map((el) => (el.getAttribute("aria-label") || "").slice(0, 24))
               .filter(Boolean)
               .join(",")

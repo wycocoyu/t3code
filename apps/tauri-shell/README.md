@@ -212,12 +212,17 @@ TAURI_CONFIG='{"identifier":"dev.t3code.shellverify"}' cargo build
 同样的坑在 `04-prefix`：Labs 的下拉控件不一定带 `aria-label`，匹配不上时会打印
 `NO CONTROL seen=...`。那一串 `seen=` 是页面上真实存在的下拉，先照它核对标签，别把它读成“控件没渲染”。
 
-读 `suggest` 的输出时注意三点。其一，`02c-turned-on` 说明开关是本 pilot 按下去的，起点是 Labs 的
-默认关；开关没找到时直接回 `02-switch row=false|checked=NONE` 并退出。其二，`03-model` 读的是
+读 `suggest` 的输出时注意四点。其一，开关和模型行都是按控件自己的 `aria-label` 匹配的
+（`Thread grouping suggestions` / `会话分组建议`，`Grouping suggestion model` / `分组建议模型`），
+不再走 settings-row 容器的 `innerText`，就是上面 `titles` 那段记录的坑。
+其二，`02-switch` 只报 found 与 `aria-checked`；找不到时 `02b-labs` 打的是
+`route=|settingRows=|switches=|titles=`，靠这几项判断 Labs 有没有挂载 —— body 开头永远是侧栏，
+设置页也在同一个壳里，所以上 `text()` 前几百字区分不了页面。
+其三，`02c-turned-on` 说明开关是本 pilot 按下去的，起点是 Labs 的默认关；`03-model` 读的是
 **Labs 页**而不是 Threads 页——模型行嵌在「会话分组建议」这一行里面，只有开关为开时才渲染，
-所以 `NO CONTROL` 在开关为关时是正确结果而不是缺陷。其三，`04-proposal :: NONE` 只说明 180 秒内
-没有提案落地，可能是服务端还没跑，不是 UI 没渲染；找到提案后 `06b-after` 给出分组数与提案是否消失，
-那才是 accept 走通的证据。
+所以 `NO CONTROL` 在开关为关时是正确结果而不是缺陷。其四，`04-proposal :: NONE` 只说明 180 秒内
+没有提案落地，可能是服务端还没跑（提案要等某条会话跑完一轮才触发），不是 UI 没渲染；
+找到提案后 `06b-after` 给出分组数与提案是否消失，那才是 accept 走通的证据。
 
 ## 九、当前边界
 
