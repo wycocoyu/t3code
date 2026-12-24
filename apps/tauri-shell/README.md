@@ -201,6 +201,9 @@ TAURI_CONFIG='{"identifier":"dev.t3code.shellverify"}' cargo build
 | `titles`         | 种子是否真生效：Threads → Advanced 读标题指令与 Reset，Labs 读「会话标题日期」下拉当前选项 |
 | `reply`          | 先点开侧栏已有会话，再往该会话自己的输入框发一条，观察标题会不会重命名或出现双盖章         |
 
+读 `titles` 的输出时注意：`03-nondefault` 行里 `row=` 常常是空的，Base UI 的 settings-row 容器不一定有
+可取 `innerText` 的文本节点。判断依据只看第一个布尔值（是否存在 Reset 入口）与`02-instructions` 的文本域内容，别把空白读成“没生效”。
+
 ## 九、当前边界
 
 - 仅 macOS arm64 实测；`bundle.target` 只开了 `app`
