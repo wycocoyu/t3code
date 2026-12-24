@@ -206,11 +206,28 @@ const PILOT_SCRIPT: &str = r##"
           )
         : false;
       step("03-nondefault", String(reset) + "|row=" + (row ? (row.innerText || "").replace(/\s+/g, " ").slice(0, 160) : "NO ROW"));
-      const prefix = [...document.querySelectorAll("[role=combobox], select, [role=radiogroup] button, button")]
-        .map((el) => (el.textContent || el.value || "").trim().slice(0, 30))
-        .filter((label) => /mmdd|前缀|prefix|month/i.test(label))
+      // The prefix control lives on the Labs page (apps/web/src/components/settings/LabsSettingsPanel.tsx,
+      // row "Thread title dates"), and the shell boots in Chinese, so match both locales.
+      location.hash = "#/settings/labs";
+      await sleep(3500);
+      const rowLabel = /会话标题日期|Thread title dates/i;
+      const triggers = () =>
+        [...document.querySelectorAll('[role="combobox"], button[aria-haspopup="listbox"], select')];
+      const seen = triggers()
+        .map((el) => (el.getAttribute("aria-label") || "") + "=" + (el.textContent || "").trim().slice(0, 24))
+        .filter((s) => /标题|title|日期|date/i.test(s))
         .slice(0, 6);
-      step("04-prefix", prefix.join(" | ") || "NO PREFIX CONTROL");
+      const trig = triggers().find(
+        (el) => rowLabel.test(el.getAttribute("aria-label") || "") || rowLabel.test(el.textContent || ""),
+      );
+      step("04-prefix", trig ? "found:" + (trig.textContent || "").trim().slice(0, 40) : "NO CONTROL seen=" + seen.join(","));
+      const lrow = trig ? trig.closest("[data-slot=settings-row]") : null;
+      const lreset = lrow
+        ? [...lrow.querySelectorAll("button")].some((b) =>
+            /重置|reset/i.test((b.getAttribute("aria-label") || b.textContent || "")),
+          )
+        : false;
+      step("05-prefix-nondefault", String(lreset) + "|rows=" + seen.join(",").slice(0, 200));
       return;
     }
 
