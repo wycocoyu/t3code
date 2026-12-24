@@ -9067,7 +9067,7 @@
   "7027c0aa0d92c52b": "Connectez un environnement pour choisir son modèle de propositions.",
   "1754e33e416b9e82": "Modèle des suggestions de regroupement",
   "774be695ae880970": "Suivre le modèle de génération de texte",
-  "18c456b018150366": ["Group as \"", ["name"], "\""],
+  "18c456b018150366": ["Grouper sous \"", ["name"], "\""],
   "b1fbd3b63e44a0b0": [["count"], " fils"],
   "48f6f963237732de": [["count"], " non listés ici"],
   "66c1085253854b49": "Écarter la proposition de regroupement",
