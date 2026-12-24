@@ -220,9 +220,12 @@ TAURI_CONFIG='{"identifier":"dev.t3code.shellverify"}' cargo build
 设置页也在同一个壳里，所以上 `text()` 前几百字区分不了页面。
 其三，`02c-turned-on` 说明开关是本 pilot 按下去的，起点是 Labs 的默认关；`03-model` 读的是
 **Labs 页**而不是 Threads 页——模型行嵌在「会话分组建议」这一行里面，只有开关为开时才渲染，
-所以 `NO CONTROL` 在开关为关时是正确结果而不是缺陷。其四，`04-proposal :: NONE` 只说明 180 秒内
-没有提案落地，可能是服务端还没跑（提案要等某条会话跑完一轮才触发），不是 UI 没渲染；
-找到提案后 `06b-after` 给出分组数与提案是否消失，那才是 accept 走通的证据。
+所以 `NO CONTROL` 在开关为关时是正确结果而不是缺陷。其四，`04-proposal` 分开打
+`name=|counts=|reason=`：一行式（`slim` / 文件夹）行的提案是个 chip，分组名在按钮里、理由只在 tooltip
+里，所以那种行会报 `reason=tooltip-only`，这不是翻译缺失；`04-proposal :: NONE` 只说明 180 秒内
+没有提案落地（提案要等某条会话跑完一轮才触发），不是 UI 没渲染。
+其五，Base UI 不吃合成 `contextmenu`，所以 `05-menu` 只是情报；accept 直接点提案自己的按钮
+（`06-accepted`），`06b-after` 给出分组数与提案是否消失，那才是 accept 走通的证据。
 
 ## 九、当前边界
 
