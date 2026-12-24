@@ -94,7 +94,12 @@ export const make = Effect.gen(function* () {
       const label = generatorLabel(config);
       return connect(config).pipe(
         Effect.flatMap((connection) =>
-          driver.generate(connection, request.modelSelection.model, request.prompt),
+          driver.generate(
+            connection,
+            request.modelSelection.model,
+            request.prompt,
+            request.operation,
+          ),
         ),
         Effect.provideService(HttpClient.HttpClient, http),
         Effect.mapError(
@@ -180,7 +185,7 @@ export const make = Effect.gen(function* () {
           });
         }
         yield* driver
-          .generate(connection, model, "Reply with OK.")
+          .generate(connection, model, "Reply with OK.", "probe")
           .pipe(Effect.provideService(HttpClient.HttpClient, http));
         return { models, testedModel: model };
       }
