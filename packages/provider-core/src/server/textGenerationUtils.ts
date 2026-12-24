@@ -50,6 +50,85 @@ export function sanitizePrTitle(raw: string): string {
 
 const MAX_THREAD_TITLE_CHARS = 120;
 
+/** A date the model prepends although it was only asked for the subject. */
+const LEADING_TITLE_DATE =
+  /^\s*(?:\[\s*)?(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}|\d{4})\s*(?:\])?\s*(?=$|\s|[|｜:：–—·•-])/u;
+const TITLE_SEPARATOR_RUN = /^[\s|｜:：–—·•-]+/u;
+const DATE_FIELD = /^\d{1,2}$/u;
+
+const isDateField = (value: string | undefined, maximum: number): boolean =>
+  value !== undefined && DATE_FIELD.test(value) && Number(value) >= 1 && Number(value) <= maximum;
+
+/** `1224`, `12/24` and `2026-12-24` name a day; `2026` and `1239` are only a leading number. */
+function looksLikeCalendarDate(token: string): boolean {
+  const fields = token.split(/[-/.]/u);
+  if (fields.length === 3) return isDateField(fields[1], 12) && isDateField(fields[2], 31);
+  if (fields.length === 2) return isDateField(fields[0], 12) && isDateField(fields[1], 31);
+  if (fields.length !== 1 || token.length !== 4) return false;
+  return isDateField(token.slice(0, 2), 12) && isDateField(token.slice(2), 31);
+}
+
+/**
+ * The subject on its own, without a date or separator the model added. The server keeps the prefix,
+ * so an unstripped answer would store `1224 | 1224 | Fix login`.
+ */
+export function stripThreadTitlePrefix(raw: string): string {
+  const subject = raw.trim();
+  const match = LEADING_TITLE_DATE.exec(subject);
+  const rest =
+    match !== null && looksLikeCalendarDate(match[1] ?? "")
+      ? subject.slice(match[0].length).replace(TITLE_SEPARATOR_RUN, "")
+      : subject.replace(/^[|｜][\s:：]*/u, "");
+  return rest.trim().length === 0 ? subject : rest.trim();
+}
+
+/** A title this long reads as the model's reasoning, not as a subject. */
+export const MAX_THREAD_TITLE_SUBJECT_CODE_POINTS = 60;
+
+const REJECTED_TITLE_SUBJECTS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^#{1,6}\s/u, "a Markdown heading"],
+  [/^##/u, "a Markdown heading"],
+  [/^(?:user|assistant|agent|human|system|用户|助手|回复|模型)\s*[:：]/iu, "a role label"],
+  [/^title\s*[:：]/iu, "a meta prefix"],
+  [/^the\s+title\s+(?:is|should|must)\b/iu, "a meta prefix"],
+  [/^(?:标题|题目)\s*[:：]/u, "a meta prefix"],
+  [/^(?:根据|基于)对话/u, "a meta prefix"],
+  [/^(?:based on|according to) the (?:conversation|thread)\b/iu, "a meta prefix"],
+  [/^(?:subject|outcome)\s*[:：]/iu, "an echoed instruction"],
+  [/^editorial\s+rules?\b/iu, "an echoed instruction"],
+  [/^return\s+json\b/iu, "an echoed instruction"],
+  [
+    /^(?:generate|regenerate|rewrite|write|create|suggest|provide|propose)\b.{0,40}\btitle\b/iu,
+    "an echoed instruction",
+  ],
+  [/^(?:here|this)\s+(?:is|'s)\b.{0,30}\btitle\b/iu, "an echoed instruction"],
+];
+
+/**
+ * Why a generated title cannot be a thread subject, or undefined when it can. Rejecting keeps the
+ * thread's current title, since a half-truncated answer still reads as if it were meant.
+ */
+export function rejectThreadTitleSubject(raw: string): string | undefined {
+  if (
+    raw
+      .trim()
+      .split(/\r?\n/u)
+      .filter((line) => line.trim().length > 0).length > 1
+  ) {
+    return "The model returned more than one line.";
+  }
+  if (raw.includes("```")) {
+    return "The model returned a Markdown code fence.";
+  }
+  const subject = sanitizeThreadTitle(raw);
+  const rejection = REJECTED_TITLE_SUBJECTS.find(([pattern]) => pattern.test(subject));
+  if (rejection !== undefined) return `The model returned ${rejection[1]}.`;
+  if ([...subject].length > MAX_THREAD_TITLE_SUBJECT_CODE_POINTS) {
+    return `The model returned a title longer than ${MAX_THREAD_TITLE_SUBJECT_CODE_POINTS} characters.`;
+  }
+  return undefined;
+}
+
 export function sanitizeThreadTitle(raw: string): string {
   // Unwrap a JSON-formatted title before truncation can cut off the closing brace.
   const decoded = decodeJsonThreadTitle(raw);
