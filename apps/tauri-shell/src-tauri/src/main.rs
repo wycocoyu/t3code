@@ -114,11 +114,14 @@ const SEED_SERVER_SETTINGS: &[(&str, &str)] = &[
 
 /// Lays the seed into the file the backend reads on boot: `<home>/userdata/settings.json`, the
 /// path `apps/server/src/config.ts` derives from the `t3Home` this shell passes in the envelope.
-/// Idempotent in both directions: a key already in the file is the owner's value and is never
-/// replaced, and a key this shell already wrote is never written again, because the server strips
-/// a setting that equals its default, so a cleared rule would otherwise come back on next launch.
+/// The marker beside it records, per key, the exact text this build shipped, which is what makes
+/// rewriting a rule safe: a stored value is replaced only while it still equals the text the shell
+/// itself wrote, the precise condition under which no human touched it. Any other value is the
+/// owner's and survives. A recorded key the file no longer has stays gone, because the server
+/// strips a setting that equals its default, so a cleared rule would otherwise come back.
 /// An existing file that does not parse is left exactly as it is: the server keeps such a file for
-/// the owner to repair, and overwriting it would destroy what they wrote.
+/// the owner to repair, and overwriting it would destroy what they wrote. A marker that does not
+/// parse is left exactly as it is too, for the same reason.
 fn seed_server_settings(home: &Path) {
     let settings_path = home.join("userdata").join("settings.json");
     let mut stored: Option<serde_json::Map<String, serde_json::Value>> =
@@ -131,34 +134,82 @@ fn seed_server_settings(home: &Path) {
             Err(_) => return,
         };
     let marker_path = home.join("shell-title-seed.json");
-    let mut handled: Vec<String> = std::fs::read_to_string(&marker_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|value| {
-            value.get("keys")?.as_array().map(|keys| {
-                keys.iter()
-                    .filter_map(|key| key.as_str().map(str::to_string))
-                    .collect()
-            })
+    // `keys` is the shape the first builds wrote and is still the shape an older build reads;
+    // `shipped` is what each of those keys was written as, so a later build can tell its own text
+    // from the owner's. A marker that is there but unreadable ends the seed rather than starting it
+    // over: without the record the shell cannot tell what it promised, so it changes nothing.
+    let marker = match std::fs::read_to_string(&marker_path) {
+        Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+            Ok(serde_json::Value::Object(values)) => values,
+            _ => return,
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(_) => return,
+    };
+    let mut handled: Vec<String> = marker
+        .get("keys")
+        .and_then(|keys| keys.as_array())
+        .map(|keys| {
+            keys.iter()
+                .filter_map(|key| key.as_str().map(str::to_string))
+                .collect()
         })
+        .unwrap_or_default();
+    let mut shipped: serde_json::Map<String, serde_json::Value> = marker
+        .get("shipped")
+        .and_then(|entries| entries.as_object())
+        .cloned()
         .unwrap_or_default();
 
     let mut wrote = false;
     let mut marker_changed = false;
     for (key, value) in SEED_SERVER_SETTINGS {
-        if handled.iter().any(|seeded| seeded == key) {
-            continue;
+        let recorded = handled.iter().any(|seeded| seeded == key);
+        let current = stored
+            .as_ref()
+            .and_then(|values| values.get(*key))
+            .and_then(|entry| entry.as_str())
+            .map(str::to_string);
+        let ours = shipped
+            .get(*key)
+            .and_then(|text| text.as_str())
+            .map(str::to_string);
+
+        // Two writes are allowed. Where the owner has nothing for the key yet, lay the rule down.
+        // Where the file still holds the text this shell wrote, refresh it to the shipped wording,
+        // which is the exact condition under which no human edited it. A value that is neither is
+        // the owner's own wording, however it got there.
+        let mut carries = current.as_deref() == Some(*value);
+        if !carries {
+            let seed = match (&current, &ours) {
+                (Some(text), Some(text_shipped)) => text == text_shipped,
+                (None, _) => !recorded,
+                _ => false,
+            };
+            if seed {
+                stored.get_or_insert_with(serde_json::Map::new).insert(
+                    (*key).to_string(),
+                    serde_json::Value::String(value.to_string()),
+                );
+                wrote = true;
+                carries = true;
+            }
         }
-        let map = stored.get_or_insert_with(serde_json::Map::new);
-        if !map.contains_key(*key) {
-            map.insert(
+        if !recorded {
+            handled.push((*key).to_string());
+            marker_changed = true;
+        }
+        // The record mirrors the file: it holds a text only while that text is what the file says.
+        if carries && ours.as_deref() != Some(*value) {
+            shipped.insert(
                 (*key).to_string(),
                 serde_json::Value::String(value.to_string()),
             );
-            wrote = true;
+            marker_changed = true;
+        } else if !carries && ours.is_some() {
+            shipped.remove(*key);
+            marker_changed = true;
         }
-        handled.push((*key).to_string());
-        marker_changed = true;
     }
     if !wrote && !marker_changed {
         return;
@@ -173,8 +224,8 @@ fn seed_server_settings(home: &Path) {
     if wrote && write_atomically(&settings_path, &bytes).is_err() {
         return;
     }
-    let marker = json!({ "keys": handled }).to_string();
-    let _ = write_atomically(&marker_path, marker.as_bytes());
+    let marker_body = json!({ "keys": handled, "shipped": shipped }).to_string();
+    let _ = write_atomically(&marker_path, marker_body.as_bytes());
 }
 
 /// Written beside the target and renamed onto it, so a kill mid-write cannot leave half a
@@ -879,6 +930,19 @@ mod tests {
         serde_json::from_str(&raw).expect("seeded settings parse as json")
     }
 
+    fn marker_file(home: &Path) -> PathBuf {
+        home.join("shell-title-seed.json")
+    }
+
+    fn read_marker(home: &Path) -> serde_json::Value {
+        let raw = std::fs::read_to_string(marker_file(home)).expect("seed marker file");
+        serde_json::from_str(&raw).expect("seed marker parses as json")
+    }
+
+    fn write_marker(home: &Path, marker: serde_json::Value) {
+        std::fs::write(marker_file(home), marker.to_string()).expect("seed marker written");
+    }
+
     #[test]
     fn a_fresh_home_boots_with_the_title_rule() {
         let home = scratch_home("absent");
@@ -930,6 +994,61 @@ mod tests {
         assert_eq!(settings.get("threadTitleInstructions"), None);
         assert_eq!(settings.get("threadTitlePrefix"), None);
         assert_eq!(settings["telemetryTier"], "off");
+    }
+
+    #[test]
+    fn a_home_seeded_with_the_older_text_upgrades_to_the_new_one() {
+        let home = scratch_home("upgraded");
+        std::fs::create_dir_all(home.join("userdata")).unwrap();
+        let older = "Write a title for the thread.";
+        std::fs::write(
+            settings_file(&home),
+            json!({"threadTitleInstructions": older}).to_string(),
+        )
+        .unwrap();
+        write_marker(
+            &home,
+            json!({ "keys": ["threadTitleInstructions"], "shipped": { "threadTitleInstructions": older } }),
+        );
+
+        seed_server_settings(&home);
+
+        let shipped = SEED_SERVER_SETTINGS[0].1;
+        let settings = read_settings(&home);
+        assert_eq!(settings["threadTitleInstructions"], shipped);
+        assert_eq!(settings["threadTitlePrefix"], "mmdd");
+        assert_eq!(
+            read_marker(&home)["shipped"]["threadTitleInstructions"],
+            shipped
+        );
+    }
+
+    #[test]
+    fn a_home_the_owner_reworded_keeps_its_text_across_the_upgrade() {
+        let home = scratch_home("reworded");
+        std::fs::create_dir_all(home.join("userdata")).unwrap();
+        let older = "Write a title for the thread.";
+        let owned = "Name the file and the bug.";
+        std::fs::write(
+            settings_file(&home),
+            json!({"threadTitleInstructions": owned, "threadTitlePrefix": "MMDD"}).to_string(),
+        )
+        .unwrap();
+        write_marker(
+            &home,
+            json!({
+                "keys": ["threadTitleInstructions", "threadTitlePrefix"],
+                "shipped": { "threadTitleInstructions": older, "threadTitlePrefix": "mmdd" },
+            }),
+        );
+        let before = std::fs::read(settings_file(&home)).unwrap();
+
+        seed_server_settings(&home);
+
+        assert_eq!(before, std::fs::read(settings_file(&home)).unwrap());
+        let settings = read_settings(&home);
+        assert_eq!(settings["threadTitleInstructions"], owned);
+        assert_eq!(settings["threadTitlePrefix"], "MMDD");
     }
 
     #[test]
