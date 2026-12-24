@@ -57,6 +57,7 @@ export function SidebarGroupSuggestionNote(props: {
         label={suggestion.reason}
         render={
           <span
+            data-group-suggestion="true"
             className={cn(
               "inline-flex min-w-0 shrink items-center gap-1 text-xs text-info-foreground",
               props.pending && "opacity-64",
@@ -78,6 +79,7 @@ export function SidebarGroupSuggestionNote(props: {
   }
   return (
     <div
+      data-group-suggestion="true"
       className={cn(
         "mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-info-foreground",
         props.pending && "opacity-64",

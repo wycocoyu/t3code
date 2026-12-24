@@ -9015,7 +9015,7 @@
   "7027c0aa0d92c52b": "Conecta un entorno para elegir su modelo de propuestas.",
   "1754e33e416b9e82": "Modelo de propuestas de agrupación",
   "774be695ae880970": "Seguir el modelo de generación de texto",
-  "18c456b018150366": ["Group as \"", ["name"], "\""],
+  "18c456b018150366": ["Agrupar como \"", ["name"], "\""],
   "b1fbd3b63e44a0b0": [["count"], " conversaciones"],
   "48f6f963237732de": [["count"], " no listadas aquí"],
   "66c1085253854b49": "Descartar la propuesta de agrupación",
