@@ -79,6 +79,7 @@ import {
   type ContextMenuSource,
   type ScopedThreadRef,
   type ThreadGroup,
+  type ThreadGroupSuggestionId,
   type ThreadId,
 } from "@t3tools/contracts";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
@@ -176,6 +177,7 @@ import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
+import { useAnswerGroupSuggestion } from "../state/groupSuggestions";
 import { useThreadSearch } from "../state/queries";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import {
@@ -274,6 +276,7 @@ import {
   useSidebarOutlines,
 } from "./sidebar/SidebarThreadGroup";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { groupSuggestionAffordances } from "./sidebar/groupSuggestions";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
@@ -1518,6 +1521,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
 
   const setThreadGroups = useSetThreadGroups();
+  const answerGroupSuggestion = useAnswerGroupSuggestion();
+  const answerSidebarGroupSuggestion = useStableCallback(
+    (
+      threadRef: ScopedThreadRef,
+      suggestionId: ThreadGroupSuggestionId,
+      answer: "accept" | "dismiss",
+    ) =>
+      answerGroupSuggestion({
+        environmentId: threadRef.environmentId,
+        threadId: threadRef.threadId,
+        suggestionId,
+        answer,
+      }),
+  );
   const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
     useSidebarOutlines({
       sections: [
@@ -1533,6 +1550,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       loadedThreads: threads,
     });
   const pinnedByGroup = pinnedThreadsByGroup(threads);
+  // One proposal, one row: the rows a proposal is carried by are deduplicated here, and the open
+  // thread's row speaks for it when it is one of them.
+  const groupSuggestionHosts = groupSuggestionAffordances({
+    orderedKeys: orderedThreadKeys,
+    suggestionOf: (key) => threadByKey.get(key)?.groupSuggestion,
+    focusedKey: routeRowThreadKey,
+  });
   const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
     threadGroupPinTargets(
       { section: outline.section, groupId: outline.group.id },
@@ -3409,6 +3433,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
+        const groupProposal = thread.groupSuggestion ?? null;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildSidebarThreadMenuItems(
@@ -3420,6 +3445,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 canTriage: threadTriagePermitted(threadRef.environmentId),
                 ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                   ? { grouped: !!thread.group }
+                  : {}),
+                ...(groupProposal
+                  ? { groupSuggestion: { id: groupProposal.id, name: groupProposal.name } }
                   : {}),
                 branch: thread.branch ?? null,
                 isPinned,
@@ -3484,6 +3512,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "group":
             openThreadGroupDialog({ kind: "add", threads: [thread] });
             return;
+          case "group-suggestion-accept":
+          case "group-suggestion-dismiss": {
+            if (!groupProposal) return;
+            await answerGroupSuggestion({
+              environmentId: thread.environmentId,
+              threadId: thread.id,
+              suggestionId: groupProposal.id,
+              answer: clicked.value === "group-suggestion-accept" ? "accept" : "dismiss",
+            });
+            return;
+          }
           case "ungroup":
             void setThreadGroups(ungrouped([thread]));
             return;
@@ -4039,6 +4078,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         <MemoSortableThreadRow
                           key={threadKey}
                           sortableId={threadKey}
+                          groupSuggestion={groupSuggestionHosts.get(threadKey)}
+                          onAnswerGroupSuggestion={answerSidebarGroupSuggestion}
                           contextDrag={isContextDrag}
                           sortableDisabled={
                             renamingThreadKey === threadKey ||

@@ -6,6 +6,7 @@ import {
   ProviderThreadId,
   RunId,
   RuntimeRequestId,
+  ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -76,6 +77,24 @@ describe("V2 client presentation", () => {
     expect(shell.latestRun?.status).toBe("completed");
     expect(shell.runtime).toMatchObject({ status: expected, activeRunId: null });
     expect(shell.pendingBackgroundTasks).toEqual(pendingBackgroundTasks);
+  });
+
+  it("presents a grouping proposal exactly as it presents a group", () => {
+    const groupSuggestion = {
+      id: "s-1",
+      name: "Auth rework",
+      threadIds: [ThreadId.make("thread-1"), ThreadId.make("thread-2")],
+      reason: "Both threads are changing the sign-in flow.",
+      confidence: 0.8,
+      suggestedAt: "2026-12-24T10:00:00.000Z",
+    };
+    expect(
+      presentThreadShell(environmentId, { ...v2ThreadShell, groupSuggestion }).groupSuggestion,
+    ).toEqual(groupSuggestion);
+    // A row that was never proposed to, or answered, keeps the key off rather than null.
+    for (const shell of [v2ThreadShell, { ...v2ThreadShell, groupSuggestion: null }]) {
+      expect("groupSuggestion" in presentThreadShell(environmentId, shell)).toBe(false);
+    }
   });
 
   it("keeps a failed latest run failed while background tasks are still pending", () => {

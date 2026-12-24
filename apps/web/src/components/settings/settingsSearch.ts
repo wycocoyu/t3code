@@ -586,6 +586,30 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "thread-group-suggestions",
+    title: msg("Thread grouping suggestions"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg(
+        "beta suggest group similar threads proposal propose accept dismiss ignore reason organize by topic automatic clustering",
+      ),
+    ],
+  },
+  {
+    id: "thread-group-suggestion-model",
+    title: msg("Grouping suggestion model"),
+    to: "/settings/labs",
+    // Shown only while suggestions are on, so search lands on the switch that turns them on.
+    targetId: "thread-group-suggestions",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg(
+        "beta suggest group model text generator cheap fast follow thread titles naming proposals",
+      ),
+    ],
+  },
+  {
     id: "live-thread-titles",
     title: msg("Rename running threads"),
     to: "/settings/labs",
