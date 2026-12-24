@@ -975,6 +975,44 @@ describe("ThreadTitleRegenerationService", () => {
     }),
   );
 
+  it.effect("refuses that same long subject once the prefix setting is mmdd", () =>
+    Effect.gen(function* () {
+      const long = "r".repeat(MAX_THREAD_TITLE_SUBJECT_CODE_POINTS + 30);
+      const harness = makeHarness({
+        settings: datePrefixSettings,
+        generateTitle: () => Effect.succeed({ title: long }),
+      });
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(seededClockMillis);
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "command:title:mmdd-long:create",
+          thread: "thread:title:mmdd-long",
+        });
+        yield* dispatchUserMessage({
+          command: "command:title:mmdd-long:message",
+          threadId,
+          text: "Investigate the flaky login test",
+        });
+        const requestId = yield* armRegeneration({
+          command: "command:title:mmdd-long:1",
+          threadId,
+        });
+
+        yield* service.execute({ threadId, requestId, kind: { type: "regenerate" } });
+
+        const projection = yield* threads.getThreadProjection(threadId);
+        assert.equal(projection.thread.title, "Seed title");
+        assert.deepInclude(projection.thread.lastTitleRegeneration, {
+          requestId,
+          status: "failed",
+          message: `The model returned a title longer than ${MAX_THREAD_TITLE_SUBJECT_CODE_POINTS} characters.`,
+        });
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
   it.effect("keeps the title when the model returns prose instead of a subject", () =>
     Effect.gen(function* () {
       const harness = makeHarness({
