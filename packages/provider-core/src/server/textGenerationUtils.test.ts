@@ -58,6 +58,22 @@ describe("stripThreadTitlePrefix", () => {
   ])("leaves a subject that only starts with a number alone: %s", (raw) => {
     expect(stripThreadTitlePrefix(raw)).toBe(raw);
   });
+
+  it.each([
+    { raw: "1224 - Fix login redirect", expected: "Fix login redirect" },
+    { raw: "1224: Fix login redirect", expected: "Fix login redirect" },
+    { raw: "1224 Fix login redirect", expected: "Fix login redirect" },
+    { raw: "1224", expected: "1224" },
+  ])("removes the stamp this thread is about to get from $raw", ({ raw, expected }) => {
+    expect(stripThreadTitlePrefix(raw, "1224")).toBe(expected);
+  });
+
+  it.each(["1230 sync meeting notes", "1130 incident review", "2026 roadmap review"])(
+    "keeps a leading number that is not this thread's stamp: %s",
+    (raw) => {
+      expect(stripThreadTitlePrefix(raw, "1224")).toBe(raw);
+    },
+  );
 });
 
 describe("rejectThreadTitleSubject", () => {
@@ -126,15 +142,24 @@ describe("rejectThreadTitleSubject", () => {
     expect(rejectThreadTitleSubject("a".repeat(limit), limit)).toBeUndefined();
   });
 
+  it("keeps the long reply the repo already treats as a valid title", () => {
+    const typical = "Reconnect failures after restart because the session state does not recover";
+    expect([...typical].length).toBeGreaterThan(60);
+    expect([...typical].length).toBeLessThan(limit);
+    expect(rejectThreadTitleSubject(typical, limit)).toBeUndefined();
+  });
+
   it("leaves length to the sanitizer when no limit is given", () => {
-    const long = "Reconnect failures after restart because the session state does not recover";
-    expect([...long].length).toBeGreaterThan(limit);
+    const long = "r".repeat(110);
     expect(sanitizeThreadTitle(long)).toBe(long);
+    expect(rejectThreadTitleSubject(long, limit)).toBe(
+      `The model returned a title longer than ${limit} characters.`,
+    );
     expect(rejectThreadTitleSubject(long)).toBeUndefined();
   });
 
   it("counts code points, not UTF-16 units", () => {
-    const flags = "🇺🇸".repeat(16);
+    const flags = "🇺🇸".repeat(24);
     expect(flags.length).toBeGreaterThan(limit);
     expect(rejectThreadTitleSubject(`${flags} review`, limit)).toBeUndefined();
   });

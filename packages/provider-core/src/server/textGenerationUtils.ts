@@ -55,6 +55,11 @@ const BRACKETED_TITLE_DATE = /^\[\s*([^\]]{1,10})\s*\]\s*(?:[|｜:：–—·•
 const SPOKEN_TITLE_DATE =
   /^(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}\/\d{1,2})\s*(?:[|｜:：–—·•-]|\s|$)/u;
 const PIPED_TITLE_DATE = /^(\d{4})\s*[|｜]/u;
+const TITLE_DATE_SHAPES: ReadonlyArray<RegExp> = [
+  BRACKETED_TITLE_DATE,
+  SPOKEN_TITLE_DATE,
+  PIPED_TITLE_DATE,
+];
 const TITLE_SEPARATOR_RUN = /^[\s|｜:：–—·•-]+/u;
 const DATE_FIELD = /^\d{1,2}$/u;
 
@@ -73,21 +78,30 @@ function looksLikeCalendarDate(token: string): boolean {
 /**
  * The subject on its own, without a date the model wrote the way the server stamps one. Only a
  * bracketed date, a pipe, or a spelled-out date counts, so `1230 sync meeting notes` stays whole.
+ * `ownDatePrefix` names the stamp this thread is about to receive: a reply opening with it echoes
+ * that stamp, so `1224 - Fix login` loses the date instead of doubling it in the composed title.
  */
-export function stripThreadTitlePrefix(raw: string): string {
+export function stripThreadTitlePrefix(raw: string, ownDatePrefix?: string): string {
   const subject = raw.trim();
-  for (const pattern of [BRACKETED_TITLE_DATE, SPOKEN_TITLE_DATE, PIPED_TITLE_DATE]) {
+  if (ownDatePrefix !== undefined && subject.startsWith(ownDatePrefix)) {
+    const echoed = subject.slice(ownDatePrefix.length);
+    if (echoed.length === 0 || TITLE_SEPARATOR_RUN.test(echoed)) {
+      const rest = echoed.replace(TITLE_SEPARATOR_RUN, "").trim();
+      return rest.length === 0 ? subject : rest;
+    }
+  }
+  for (const pattern of TITLE_DATE_SHAPES) {
     const match = pattern.exec(subject);
     if (match === null || !looksLikeCalendarDate(match[1] ?? "")) continue;
-    const rest = subject.slice(match[0].length).replace(TITLE_SEPARATOR_RUN, "");
-    return rest.trim().length === 0 ? subject : rest.trim();
+    const rest = subject.slice(match[0].length).replace(TITLE_SEPARATOR_RUN, "").trim();
+    return rest.length === 0 ? subject : rest;
   }
-  const rest = subject.replace(/^[|｜][\s:：]*/u, "");
-  return rest.trim().length === 0 ? subject : rest.trim();
+  const rest = subject.replace(/^[|｜][\s:：]*/u, "").trim();
+  return rest.length === 0 ? subject : rest;
 }
 
-/** A title this long reads as the model's reasoning, not as a subject. */
-export const MAX_THREAD_TITLE_SUBJECT_CODE_POINTS = 60;
+/** Past this, a stamped subject reads as the model's reasoning rather than as a label. */
+export const MAX_THREAD_TITLE_SUBJECT_CODE_POINTS = 90;
 
 const REJECTED_TITLE_SUBJECTS: ReadonlyArray<readonly [RegExp, string]> = [
   [/^#{1,6}\s/u, "a Markdown heading"],

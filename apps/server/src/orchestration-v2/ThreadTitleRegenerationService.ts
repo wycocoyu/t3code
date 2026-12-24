@@ -252,19 +252,23 @@ const make = Effect.gen(function* () {
       // stamp, so an unstamped thread keeps whatever upstream's sanitizer fits, while prose,
       // headings and echoed instructions are refused either way.
       const stamped = settings.threadTitlePrefix !== "none";
-      const subject = stamped ? stripThreadTitlePrefix(result.title) : result.title;
+      const datePrefix = stamped ? threadTitleDatePrefix(projection.thread.createdAt) : "";
+      const generatedTitle = (
+        stamped ? stripThreadTitlePrefix(result.title, datePrefix) : result.title
+      ).trim();
       const rejection = rejectThreadTitleSubject(
-        subject,
+        generatedTitle,
         stamped ? MAX_THREAD_TITLE_SUBJECT_CODE_POINTS : undefined,
       );
       if (rejection !== undefined) {
         return { status: "failed" as const, message: rejection };
       }
-      const generatedTitle = subject.trim();
-      // A placeholder answer is no rename, however the model phrased it.
-      if (generatedTitle === "New thread") return { status: "unchanged" as const };
+      // A placeholder answer is no rename, and neither is one that is nothing but the stamp.
+      if (generatedTitle === "New thread" || (stamped && generatedTitle === datePrefix)) {
+        return { status: "unchanged" as const };
+      }
       const nextTitle = stamped
-        ? `${threadTitleDatePrefix(projection.thread.createdAt)}${TITLE_PREFIX_SEPARATOR}${generatedTitle}`
+        ? `${datePrefix}${TITLE_PREFIX_SEPARATOR}${generatedTitle}`
         : result.title;
       return input.kind.type === "regenerate" && nextTitle.trim() === projection.thread.title.trim()
         ? { status: "unchanged" as const }

@@ -55,15 +55,19 @@ const liveRenamingSettings = {
 const seededClockMillis = Date.parse("2026-12-24T12:00:00.000Z");
 const datePrefixSettings = { threadTitlePrefix: "mmdd" } as const;
 
-/** The title the host's own calendar turns that instant into, so no timezone breaks the case. */
-function stampedTitle(subject: string): string {
+/** The `MMDD` the host's own calendar turns the seeded instant into, in any timezone. */
+function localDatePrefix(): string {
   const parts = new Intl.DateTimeFormat("en-US", {
     month: "2-digit",
     day: "2-digit",
   }).formatToParts(DateTime.toDate(DateTime.makeUnsafe(seededClockMillis)));
   const month = parts.find((part) => part.type === "month")?.value ?? "";
   const day = parts.find((part) => part.type === "day")?.value ?? "";
-  return `${month}${day} | ${subject}`;
+  return `${month}${day}`;
+}
+
+function stampedTitle(subject: string): string {
+  return `${localDatePrefix()} | ${subject}`;
 }
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -823,6 +827,84 @@ describe("ThreadTitleRegenerationService", () => {
     }),
   );
 
+  it.effect("stamps once a reply that already opens with its own date", () =>
+    Effect.gen(function* () {
+      let echoed = "";
+      const harness = makeHarness({
+        settings: datePrefixSettings,
+        generateTitle: () => Effect.succeed({ title: echoed }),
+      });
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(seededClockMillis);
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        for (const separator of [" | ", " - ", ": ", " "]) {
+          const key = separator.trim() === "" ? "space" : separator.trim();
+          const threadId = yield* createThread({
+            command: `command:title:prefix-echo:${key}:create`,
+            thread: `thread:title:prefix-echo:${key}`,
+          });
+          yield* dispatchUserMessage({
+            command: `command:title:prefix-echo:${key}:message`,
+            threadId,
+            text: "Investigate the flaky login test",
+          });
+          const requestId = yield* armRegeneration({
+            command: `command:title:prefix-echo:${key}:1`,
+            threadId,
+          });
+          echoed = `${localDatePrefix()}${separator}Drifted title`;
+
+          yield* service.execute({ threadId, requestId, kind: { type: "regenerate" } });
+
+          const projection = yield* threads.getThreadProjection(threadId);
+          assert.equal(projection.thread.title, stampedTitle("Drifted title"), separator);
+          assert.equal(projection.thread.title.split(localDatePrefix()).length - 1, 1, separator);
+          assert.deepInclude(projection.thread.lastTitleRegeneration, {
+            requestId,
+            status: "renamed",
+          });
+        }
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("keeps the title when the reply is nothing but the stamp", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        settings: datePrefixSettings,
+        generateTitle: () => Effect.succeed({ title: localDatePrefix() }),
+      });
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(seededClockMillis);
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "command:title:prefix-only:create",
+          thread: "thread:title:prefix-only",
+        });
+        yield* dispatchUserMessage({
+          command: "command:title:prefix-only:message",
+          threadId,
+          text: "Investigate the flaky login test",
+        });
+        const requestId = yield* armRegeneration({
+          command: "command:title:prefix-only:1",
+          threadId,
+        });
+
+        yield* service.execute({ threadId, requestId, kind: { type: "regenerate" } });
+
+        const projection = yield* threads.getThreadProjection(threadId);
+        assert.equal(projection.thread.title, "Seed title");
+        assert.deepInclude(projection.thread.lastTitleRegeneration, {
+          requestId,
+          status: "unchanged",
+        });
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
   it.effect("stamps the creation date on an initial subject", () =>
     Effect.gen(function* () {
       const harness = makeHarness({
@@ -941,7 +1023,7 @@ describe("ThreadTitleRegenerationService", () => {
 
   it.effect("keeps a long subject while the prefix setting stays none", () =>
     Effect.gen(function* () {
-      const long = "r".repeat(MAX_THREAD_TITLE_SUBJECT_CODE_POINTS + 30);
+      const long = "r".repeat(MAX_THREAD_TITLE_SUBJECT_CODE_POINTS + 10);
       const harness = makeHarness({
         generateTitle: () => Effect.succeed({ title: long }),
       });
@@ -977,7 +1059,7 @@ describe("ThreadTitleRegenerationService", () => {
 
   it.effect("refuses that same long subject once the prefix setting is mmdd", () =>
     Effect.gen(function* () {
-      const long = "r".repeat(MAX_THREAD_TITLE_SUBJECT_CODE_POINTS + 30);
+      const long = "r".repeat(MAX_THREAD_TITLE_SUBJECT_CODE_POINTS + 10);
       const harness = makeHarness({
         settings: datePrefixSettings,
         generateTitle: () => Effect.succeed({ title: long }),
