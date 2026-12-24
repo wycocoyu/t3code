@@ -1,5 +1,6 @@
 import type { TextGeneratorKind, TextGeneratorModel } from "@t3tools/contracts";
 import type { Operation } from "@t3tools/provider-core/server/textGenerationOperations";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
@@ -35,6 +36,7 @@ const OUTPUT_TOKENS: Partial<Record<TextGeneratorCall, number>> = {
   generateTranscriptionPostProcessing: 16_384,
   probe: 2_048,
 };
+/** Only reachable if a new operation starts coming through here; review guide never does. */
 const DEFAULT_OUTPUT_TOKENS = 4_096;
 
 const outputTokens = (call: TextGeneratorCall) => OUTPUT_TOKENS[call] ?? DEFAULT_OUTPUT_TOKENS;
@@ -61,54 +63,73 @@ const LIST_MODELS_TIMEOUT = "25 seconds";
 const MAX_MODEL_PAGES = 10;
 const MAX_ERROR_DETAIL_LENGTH = 300;
 
-/** Request fields an endpoint may not know. The ladder gives up reasoning before the output cap. */
+/** Request fields an endpoint may not know, tried in this order: the cap first, then the hint. */
 type OptionalField = "outputCap" | "reasoning";
 const OPENAI_FIELDS: ReadonlyArray<OptionalField> = ["outputCap", "reasoning"];
 /** The Messages API requires max_tokens, so only its reasoning control may be given up. */
 const ANTHROPIC_FIELDS: ReadonlyArray<OptionalField> = ["reasoning"];
 const PARAM_REJECTION_STATUSES = new Set([400, 422]);
+const QUOTED_PARAMETER = /["'`]([a-z_][a-z0-9_]{2,})["'`]/;
 const MAX_FIELD_MEMORIES = 64;
 
+/** How long a refusal lasts, so a proxy that 400s once cannot disable a field for the app's lifetime. */
+const FIELD_MEMORY_TTL_MILLIS = 10 * 60 * 1000;
+
 /**
- * Per base URL and model: what that endpoint refused. A refused cap is remembered as that size, so an
- * endpoint that rejects 16384 tokens still gets a cap on the calls that only ever ask for 1024.
+ * Per base URL and model: the fields that endpoint refused, each remembered at the size it was asked
+ * for, so refusing 16384 tokens does not stop a call that only wants 512 from being capped.
  */
-const refusedFields = new Map<string, ReadonlySet<string>>();
+const refusedFields = new Map<string, { readonly tokens: Set<string>; readonly until: number }>();
 
 const fieldToken = (field: OptionalField, cap: number) =>
   field === "outputCap" ? `max_tokens=${cap}` : field;
 
-const rememberRefused = (key: string, token: string) => {
-  const remembered = new Set(refusedFields.get(key) ?? []);
-  remembered.add(token);
+const stillRefused = (key: string, now: number) => {
+  const remembered = refusedFields.get(key);
+  if (remembered === undefined) return undefined;
+  if (remembered.until <= now) {
+    refusedFields.delete(key);
+    return undefined;
+  }
+  return remembered.tokens;
+};
+
+const rememberRefused = (key: string, token: string, now: number) => {
+  const tokens = new Set(stillRefused(key, now) ?? []);
+  tokens.add(token);
   refusedFields.delete(key);
-  refusedFields.set(key, remembered);
+  refusedFields.set(key, { tokens, until: now + FIELD_MEMORY_TTL_MILLIS });
   const oldest = refusedFields.keys().next();
   if (refusedFields.size > MAX_FIELD_MEMORIES && !oldest.done) refusedFields.delete(oldest.value);
 };
 
 /** The fields this endpoint still accepts at this size, given what it refused before. */
-const acceptedFields = (key: string, fields: ReadonlyArray<OptionalField>, cap: number) => {
-  const refused = refusedFields.get(key);
+const acceptedFields = (
+  key: string,
+  fields: ReadonlyArray<OptionalField>,
+  cap: number,
+  now: number,
+) => {
+  const refused = stillRefused(key, now);
   return new Set(
     refused === undefined ? fields : fields.filter((field) => !refused.has(fieldToken(field, cap))),
   );
 };
 
 /**
- * Which accepted field the endpoint refused: the one its message names, else the reasoning control,
- * since a reply is worth more than a cap. Undefined means the refusal is not about the fields we add.
+ * Why a shape was refused: the field the endpoint named, "plain" when it named a parameter we never
+ * send, or undefined when there is nothing left to give up. Unnamed refusals blame reasoning first,
+ * since a reply bounded by a cap is worth more to the caller than a hint about thinking.
  */
 const blamedField = (
   detail: string,
   enabled: ReadonlySet<OptionalField>,
-): OptionalField | undefined => {
-  const named = /reasoning_effort|\bthinking\b/i.test(detail)
-    ? "reasoning"
-    : /max_tokens/i.test(detail)
-      ? "outputCap"
-      : undefined;
-  if (named !== undefined) return enabled.has(named) ? named : undefined;
+): OptionalField | "plain" | undefined => {
+  if (/reasoning_effort|\bthinking\b/i.test(detail)) {
+    return enabled.has("reasoning") ? "reasoning" : undefined;
+  }
+  if (/max_tokens/i.test(detail)) return enabled.has("outputCap") ? "outputCap" : undefined;
+  if (QUOTED_PARAMETER.test(detail)) return enabled.size > 0 ? "plain" : undefined;
   if (enabled.has("reasoning")) return "reasoning";
   return enabled.has("outputCap") ? "outputCap" : undefined;
 };
@@ -213,7 +234,8 @@ const generateWithFields = Effect.fn("TextGenerator.generateWithFields")(functio
 ) {
   const { label } = connection;
   const key = `${connection.baseUrl}\n${model}`;
-  const enabled = acceptedFields(key, fields, cap);
+  const now = yield* Clock.currentTimeMillis;
+  const enabled = acceptedFields(key, fields, cap, now);
   for (;;) {
     const { status, body } = yield* fetchBody(label, build(enabled));
     if (status >= 200 && status < 300) {
@@ -226,7 +248,16 @@ const generateWithFields = Effect.fn("TextGenerator.generateWithFields")(functio
     if (culprit === undefined) {
       return yield* refusal;
     }
-    rememberRefused(key, fieldToken(culprit, cap));
+    if (culprit === "plain") {
+      // The endpoint refused a parameter we never sent, so the honest try is the plain shape, and
+      // nothing is remembered: the next call is allowed to ask for its cap and hint again.
+      const fallback = yield* fetchBody(label, build(new Set()));
+      if (fallback.status >= 200 && fallback.status < 300) {
+        return yield* read(yield* decode(fallback.body));
+      }
+      return yield* refusedBody(label, fallback.status, fallback.body);
+    }
+    rememberRefused(key, fieldToken(culprit, cap), now);
     enabled.delete(culprit);
   }
 });
