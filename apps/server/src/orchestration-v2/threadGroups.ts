@@ -11,7 +11,7 @@ import {
 const NAME_MAX_LENGTH = 80;
 
 /** A thread title as a group name: one line, within the length limit, never empty. */
-const groupName = (title: string) =>
+export const groupName = (title: string) =>
   graphemePrefix(title.replace(/[\p{Cc}\s]+/gu, " ").trim(), NAME_MAX_LENGTH).trim() ||
   "Thread group";
 

@@ -174,6 +174,7 @@ import {
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
 import { liveThreadTitleRenamingDue } from "./LiveThreadTitles.ts";
+import { GROUP_SUGGESTION_IDLE_DEBOUNCE, groupSuggestionPassDue } from "./LiveGroupSuggestions.ts";
 import {
   ContextHandoffServiceV2,
   readForkHistoryItems,
@@ -273,7 +274,7 @@ import {
   isForkableSourceRunStatus,
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
-import { canShareGroup, newGroupFor } from "./threadGroups.ts";
+import { canShareGroup, groupName, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
@@ -811,6 +812,9 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.active.reorder":
     case "thread.tag.set":
     case "thread.group.set":
+    case "thread.groupSuggestion.set":
+    case "thread.groupSuggestion.accept":
+    case "thread.groupSuggestion.dismiss":
     case "thread.tool-overrides.set":
     case "thread.visit":
     case "thread.mark-unread":
@@ -903,6 +907,19 @@ function pendingThreadTitleGenerationEffect(
     commandId,
     threadId,
     request: { type: "thread-title.generate", kind },
+  };
+}
+
+function pendingGroupSuggestionPassEffect(
+  commandId: CommandId,
+  threadId: ThreadId,
+  projectId: ProjectId,
+): PendingOrchestrationEffectV2 {
+  return {
+    id: `effect:${commandId}:thread-group-suggestions.pass`,
+    commandId,
+    threadId,
+    request: { type: "thread-group-suggestions.pass", projectId },
   };
 }
 
@@ -4278,6 +4295,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
   );
 
+  // Grouping proposals are worth one model call per quiet spell, not one per finished run. A project
+  // re-arms its window on every completion, so it is read once the last thread has settled.
+  const suggestThreadGroupsForProject = Effect.fn("Orchestrator.suggestThreadGroupsForProject")(
+    function* (projectId: ProjectId, threadId: ThreadId, sequence: number) {
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+      if (!groupSuggestionPassDue(settings)) return;
+      yield* Effect.sleep(GROUP_SUGGESTION_IDLE_DEBOUNCE);
+      // A window that closes after the switch went off must not queue a pass: the wait is not the gate.
+      const settled = yield* serverSettings.getSettings.pipe(Effect.orDie);
+      if (!groupSuggestionPassDue(settled)) return;
+      const effect = pendingGroupSuggestionPassEffect(
+        CommandId.make(`command:thread-group-suggestions:${projectId}:${sequence}`),
+        threadId,
+        projectId,
+      );
+      // Queued rather than run here: the pass needs thread management, thread management needs this
+      // orchestrator, and a worker takes the call the same way a live rename takes its title service.
+      yield* effectOutbox.enqueue([effect]);
+      yield* effectOutbox.notifyAvailable(EffectOutbox.lanesForEffects([effect]), 1);
+    },
+    (effect, projectId, threadId, sequence) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to queue a thread grouping pass", {
+            projectId,
+            threadId,
+            sequence,
+            cause,
+          }),
+        ),
+      ),
+  );
+
   // A steer still pending after its run ended was never read: the provider marks one it read
   // completed, and one Stop dropped cancelled. It runs next, in its place among waiting messages.
   // A run completes before its turn-end checkpoint capture. Steers and queued turns advance when
@@ -5456,6 +5506,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.pin.reorder"
           | "thread.tag.set"
           | "thread.group.set"
+          | "thread.groupSuggestion.set"
+          | "thread.groupSuggestion.accept"
+          | "thread.groupSuggestion.dismiss"
           | "thread.tool-overrides.set"
           | "thread.active.reorder"
           | "thread.mark-unread"
@@ -6332,12 +6385,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
-        case "thread.group.set":
+        case "thread.group.set": {
+          // A thread that joins a group has answered any proposal that would have grouped it. Writing
+          // null over a row that never carried one would be an event for a change nobody can observe.
+          const answered =
+            command.group === null || thread.groupSuggestion == null
+              ? {}
+              : { groupSuggestion: null };
           return groupSnoozedUntil === null
-            ? { ...thread, group: command.group }
+            ? { ...thread, group: command.group, ...answered }
             : {
                 ...thread,
                 group: command.group,
+                ...answered,
                 snoozedUntil: groupSnoozedUntil,
                 limitRecovery: thread.limitRecovery
                   ? { ...thread.limitRecovery, snooze: false }
@@ -6345,6 +6405,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 snoozedAt: now,
                 updatedAt: now,
               };
+        }
+        // A proposal rides one thread's row, and a row that already carries another one keeps it:
+        // the pass skips threads that already show a proposal, so reaching here is a racing pass.
+        case "thread.groupSuggestion.set":
+          return thread.groupSuggestion == null ||
+            thread.groupSuggestion.id === command.suggestion.id
+            ? { ...thread, groupSuggestion: command.suggestion }
+            : thread;
+        // Both decisions clear the proposal from the row they land on. Accept applies its group with
+        // `thread.group.set` commands this dispatch fans out, never from here, and a dismissal is
+        // remembered by an effect the same command queues, so a replay cannot forget an answer.
+        case "thread.groupSuggestion.accept":
+        case "thread.groupSuggestion.dismiss":
+          return thread.groupSuggestion?.id === command.suggestionId
+            ? { ...thread, groupSuggestion: null }
+            : thread;
         case "thread.tag.set": {
           const current = thread.tags ?? [];
           return {
@@ -6850,6 +6926,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
     if (command.type === "thread.pull-request.watch" && updatedThread === thread) return;
+    // A decision about a proposal this row no longer carries, or a proposal that arrived beside one
+    // already shown, answers nothing. Silence is the right answer, not a failed command.
+    if (
+      (command.type === "thread.groupSuggestion.set" ||
+        command.type === "thread.groupSuggestion.accept" ||
+        command.type === "thread.groupSuggestion.dismiss") &&
+      updatedThread === thread
+    )
+      return;
     const eventType = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -6878,6 +6963,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.tags-updated" as const;
         // Like a tag, a group is organization and not activity. Older clients decode this event.
         case "thread.group.set":
+          return "thread.tags-updated" as const;
+        // A grouping proposal is organization too: it must never lift a thread in the sidebar.
+        case "thread.groupSuggestion.set":
+        case "thread.groupSuggestion.accept":
+        case "thread.groupSuggestion.dismiss":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
@@ -18840,6 +18930,138 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return parentRunId;
   });
 
+  /**
+   * The other threads a proposal names, in id order, so two decisions over shared members take their
+   * locks in one order. Read under the acting thread's lock, which is what keeps this list from
+   * disagreeing with the one the command then writes.
+   */
+  const groupSuggestionMemberIds = Effect.fn("Orchestrator.groupSuggestionMemberIds")(function* (
+    threadId: ThreadId,
+    suggestionId: string,
+  ) {
+    const shell = yield* projectionStore
+      .getThreadShell(threadId)
+      .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+    const suggestion = shell?.groupSuggestion;
+    if (suggestion == null || suggestion.id !== suggestionId) return [];
+    return suggestion.threadIds
+      .filter((memberId) => memberId !== threadId)
+      .toSorted((left, right) => left.localeCompare(right));
+  });
+
+  /**
+   * Accept writes the group with the same `thread.group.set` commands the sidebar uses: a reducer cannot
+   * mint one, and that command owns the group switch and the staleness guard. No path groups a model answer.
+   */
+  const dispatchGroupSuggestionCommand = Effect.fn("Orchestrator.dispatchGroupSuggestionCommand")(
+    function* (
+      command: Extract<
+        OrchestrationV2ServerCommand,
+        {
+          readonly type:
+            | "thread.groupSuggestion.set"
+            | "thread.groupSuggestion.accept"
+            | "thread.groupSuggestion.dismiss";
+        }
+      >,
+      cascadeIds: ReadonlyArray<ThreadId>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ) {
+      if (command.type === "thread.groupSuggestion.set") {
+        yield* dispatchThreadMutation(command, events, effects);
+        return;
+      }
+      const thread = yield* projectionStore
+        .getThread(command.threadId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const suggestion = thread.groupSuggestion;
+      // A row answers the proposal it shows. Another id means it was already answered, so repeating the
+      // click stays silent instead of failing a command the client has no way to correct.
+      if (suggestion == null || suggestion.id !== command.suggestionId) return;
+      if (command.type === "thread.groupSuggestion.dismiss") {
+        yield* dispatchThreadMutation(command, events, effects);
+        for (const memberId of cascadeIds) {
+          yield* dispatchThreadMutation(
+            {
+              ...command,
+              commandId: CommandId.make(`${command.commandId}:member:${memberId}`),
+              threadId: memberId,
+            },
+            events,
+            effects,
+          );
+        }
+        const dismissedAt = DateTime.formatIso(yield* DateTime.now);
+        // Queued beside the events that cleared the rows, so a crash between the commit and the worker
+        // still leaves the refusal recorded: this projection holds no database handle of its own.
+        yield* Ref.update(effects, (existing) => [
+          ...existing,
+          {
+            id: `effect:${command.commandId}:thread-group-suggestions.dismiss`,
+            commandId: command.commandId,
+            threadId: command.threadId,
+            request: {
+              type: "thread-group-suggestions.dismiss",
+              suggestionId: suggestion.id,
+              threadIds: [...suggestion.threadIds],
+              dismissedAt,
+            },
+          } satisfies PendingOrchestrationEffectV2,
+        ]);
+        return;
+      }
+      // Accepting produces a group, so the switch that shows groups at all has to be on. Checked before any
+      // write, so a refusal leaves the proposal exactly as the person saw it.
+      const settings = yield* serverSettings.getSettings.pipe(mapDispatchError(command));
+      if (!settings.threadGroupsEnabled) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Thread groups is off on this machine. Turn it on in its Settings → Labs.",
+        });
+      }
+      // The group stays the server's to mint: `newGroupFor` decides whether this thread may share a group
+      // and gives the id, and only the label comes from what the model proposed.
+      const seed = newGroupFor(thread);
+      if (seed === undefined) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} cannot share a group.`,
+        });
+      }
+      const group: ThreadGroup = { ...seed, name: groupName(suggestion.name) };
+      yield* dispatchThreadMutation(command, events, effects);
+      for (const memberId of [command.threadId, ...cascadeIds]) {
+        const shell = yield* projectionStore
+          .getThreadShell(memberId)
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: memberId, cause }),
+            ),
+          );
+        // A member deleted since the proposal landed simply does not join. Nothing else is skipped.
+        if (shell === null || shell.deletedAt !== null) continue;
+        yield* dispatchThreadMutation(
+          {
+            type: "thread.group.set",
+            commandId: CommandId.make(`${command.commandId}:group:${memberId}`),
+            threadId: memberId,
+            group,
+            expectedGroup: null,
+          },
+          events,
+          effects,
+        );
+      }
+    },
+  );
+
   const dispatchUnsupported = (command: OrchestrationV2ServerCommand) =>
     Effect.fail(
       new OrchestratorDispatchError({
@@ -19162,6 +19384,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.model-selection.set":
       case "provider.switch":
         yield* dispatchThreadMutation(command, events, effects);
+        break;
+      case "thread.groupSuggestion.set":
+      case "thread.groupSuggestion.accept":
+      case "thread.groupSuggestion.dismiss":
+        yield* dispatchGroupSuggestionCommand(command, cascadeIds, events, effects);
         break;
       case "thread.metadata.update": {
         let continuation = metadataUpdateContinuation(command);
@@ -19720,6 +19947,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "queued-run.reorder" ||
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
+          // A proposal this row no longer carries is already answered, so a repeat writes nothing.
+          command.type === "thread.groupSuggestion.set" ||
+          command.type === "thread.groupSuggestion.accept" ||
+          command.type === "thread.groupSuggestion.dismiss" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({
@@ -20094,6 +20325,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? threadDispatch.withDeletionLock(cascade)
         : cascade;
     }
+    // A grouping decision writes one row per member, so it holds each member's lock too, taken in id
+    // order after the acting thread's, because two decisions naming overlapping members must not
+    // deadlock. The member list is read under the acting thread's lock for the same reason the archive
+    // cascade reads its side chats there: it must match the rows the command then writes.
+    if (
+      command.type === "thread.groupSuggestion.accept" ||
+      command.type === "thread.groupSuggestion.dismiss"
+    ) {
+      return yield* threadDispatch.withLock(
+        command.threadId,
+        groupSuggestionMemberIds(command.threadId, command.suggestionId).pipe(
+          Effect.flatMap((cascadeIds) =>
+            cascadeIds.reduceRight(
+              (locked, memberId) => threadDispatch.withLock(memberId, locked),
+              dispatchWithReceiptEffect(command, cascadeIds),
+            ),
+          ),
+        ),
+      );
+    }
     // Taken before the lineage read, so a message whose read yields keeps its
     // place ahead of later messages to the same thread.
     const message =
@@ -20276,6 +20527,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // Live renaming waits here, keyed by what opened the window: newer output replaces the wait it
   // started, while a run's completion keeps a wait of its own so the two cannot cancel each other.
   const liveTitleWindows = yield* FiberMap.make<string>();
+  // One window per project. A newer completion replaces the wait the last one started, so a project is
+  // read once the room goes quiet rather than once per finished thread.
+  const groupSuggestionWindows = yield* FiberMap.make<string>();
   const handleRunUpdate = Effect.fn("Orchestrator.handleRunUpdate")(
     function* (stored: OrchestrationV2StoredEvent, afterCaptureFailure = false) {
       if (stored.event.type !== "run.updated") return;
@@ -20341,6 +20595,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             `${threadId}:${run.id}`,
             retitleDriftingThread(threadId, stored.sequence, run.id),
           );
+          const projectId = yield* projectionStore.getThreadShell(threadId).pipe(
+            Effect.map((shell) => shell?.projectId),
+            Effect.orElseSucceed(() => undefined),
+          );
+          if (projectId !== undefined) {
+            yield* FiberMap.run(
+              groupSuggestionWindows,
+              projectId,
+              suggestThreadGroupsForProject(projectId, threadId, stored.sequence),
+            );
+          }
         }
         yield* threadDispatch
           .withLock(
