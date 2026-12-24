@@ -192,17 +192,19 @@ TAURI_CONFIG='{"identifier":"dev.t3code.shellverify"}' cargo build
 `T3_SHELL_PILOT=1` 配合 `T3_SHELL_PILOT_MODE` 在 webview 里点真实 UI，进度以 `s=pilot` 上报到
 `t3-home/shell-boot.log`：
 
-| 模式             | 验的东西                                                                                              |
-| :--------------- | :---------------------------------------------------------------------------------------------------- |
-| `thread`（默认） | 发一条消息、等子线程与分组树形成                                                                      |
-| `group`          | 行右键菜单的移除分组与新建分组全路径                                                                  |
-| `providers`      | 欢迎页「添加更多智能体」里启用 Pi                                                                     |
-| `features`       | 顶层分组入口与 Labs 的实时改名开关                                                                    |
-| `titles`         | 服务端种子是否真的生效：读 Settings → Threads → Advanced 里的标题指令、是否显示 Reset、有没有前缀控件 |
+| 模式             | 验的东西                                                                                   |
+| :--------------- | :----------------------------------------------------------------------------------------- |
+| `thread`（默认） | 发一条消息、等子线程与分组树形成                                                           |
+| `group`          | 行右键菜单的移除分组与新建分组全路径                                                       |
+| `providers`      | 欢迎页「添加更多智能体」里启用 Pi                                                          |
+| `features`       | 顶层分组入口与 Labs 的实时改名开关                                                         |
+| `titles`         | 种子是否真生效：Threads → Advanced 读标题指令与 Reset，Labs 读「会话标题日期」下拉当前选项 |
 
 ## 九、当前边界
 
 - 仅 macOS arm64 实测；`bundle.target` 只开了 `app`
+- 端口被别的进程占住时会启动失败并给出明确报错，但外部 `SIGKILL` / `SIGTERM` 杀掉壳仍会留下孤儿后端：
+  壳看不到那条退出路径，要不泄漏得引入信号处理（新依赖 + `unsafe`），当前靠启动前的端口检查兑底
 - 单实例已验证：运行中重复 `open` 不会多起后端，只会把已有窗口带到前台
 - 退出时随包后端由 `WindowEvent::Destroyed` / `RunEvent::Exit` 回收，已实测无残留
 - 签名走本机默认可信证书，未做公证
@@ -214,6 +216,11 @@ TAURI_CONFIG='{"identifier":"dev.t3code.shellverify"}' cargo build
 **壳必须等后端就绪再开窗。** 全新数据目录首启要跑迁移，而后端只在迁移完成后才 `Listening`；
 webview 过早导航会拿到 connection refused，且 **不会自行重试**，表现为窗口永远空白。
 `wait_ready()` 在建树窗口之前轮询 TCP 连通（上限 90s）就是为了堵这个坑。
+
+**端口被上一轮残留的后端占住会拿不到会话。** 上一轮壳被强杀后其后端可能继续活着并占住
+`T3_SHELL_PORT`，新一轮 `wait_ready` 会误认为已就绪，而页面拿的是自己那份 seed，换不到 token，
+表现为窗口死挂。现在壳在 spawn **之前**先探端口，被占就直接报错退出（带 `T3_SHELL_PORT` 提示），
+并在 `setup` 失败路径上回收子进程，不再留下孤儿占端。
 
 **重置要同时清两处。** bearer 由 T3 前端目己持久化，存于 WKWebView 的站点数据里：
 只删服务端的 `statev2.sqlite` 会留下一个旧服务器签发的死 token，页面会停在鉴权失败的界面上。

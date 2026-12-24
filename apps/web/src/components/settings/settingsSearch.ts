@@ -602,6 +602,17 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("live title rename window seconds quiet debounce delay regenerate")],
   },
   {
+    id: "thread-title-prefix",
+    title: msg("Thread title dates"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg(
+        "beta date prefix day month mmdd stamp numbering generated thread title convention order",
+      ),
+    ],
+  },
+  {
     id: "thread-group-tint",
     title: msg("Group color background"),
     to: "/settings/labs",
