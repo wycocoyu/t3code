@@ -128,6 +128,18 @@ describe("searchSettings", () => {
     ).toEqual(["network-access", "connections-environment"]);
   });
 
+  it("finds the thread title date prefix under Labs", () => {
+    expect(searchSettings("thread title dates")[0]).toMatchObject({
+      id: "thread-title-prefix",
+      to: "/settings/labs",
+      scope: "environment-defaults",
+    });
+    expect(searchSettings("mmdd").map((item) => item.id)).toContain("thread-title-prefix");
+    expect(searchSettings("title date prefix").map((item) => item.id)).toContain(
+      "thread-title-prefix",
+    );
+  });
+
   it("hides settings whose controls are unavailable", () => {
     const available = filterAvailableSettingsSearchItems({
       hasCloudPublicConfig: false,

@@ -7,12 +7,14 @@ import { Link } from "@tanstack/react-router";
 import { TriangleAlertIcon, XIcon } from "lucide-react";
 import {
   DEFAULT_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS,
+  DEFAULT_SERVER_SETTINGS,
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
   MAX_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
   MIN_LIVE_THREAD_TITLE_RENAMING_DEBOUNCE_SECONDS,
+  type ThreadTitlePrefix,
 } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import {
@@ -24,6 +26,7 @@ import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { NumberField, NumberFieldGroup, NumberFieldInput } from "../ui/number-field";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
 import { ScopedSwitch } from "./ScopedSwitch";
@@ -51,6 +54,7 @@ export function LabsSettingsPanel() {
         <BoringSidebarRow />
         <ThreadGroupsRow />
         <LiveThreadTitlesRow />
+        <ThreadTitlePrefixRow />
         <ThreadGroupTintRow />
         <BroadcastModeRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
@@ -174,6 +178,64 @@ function LiveThreadTitlesRow() {
         </div>
       ) : null}
     </SettingsRow>
+  );
+}
+
+const THREAD_TITLE_PREFIX_LABELS: Record<ThreadTitlePrefix, string> = {
+  none: msg("No date"),
+  mmdd: msg("Month and day"),
+};
+
+function ThreadTitlePrefixRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["threadTitlePrefix"]);
+  const messages = useMessages();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("thread-title-prefix")}
+      settingKeys={["threadTitlePrefix"]}
+      description={gt`Put the day a thread started in front of its generated title, as 1224, so a long list reads in date order. The model only writes the subject.`}
+      resetAction={
+        mixed || settings.threadTitlePrefix !== DEFAULT_SERVER_SETTINGS.threadTitlePrefix ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset thread title dates to default`}
+            onClick={() =>
+              updateSettings({ threadTitlePrefix: DEFAULT_SERVER_SETTINGS.threadTitlePrefix })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Select
+          value={mixed ? null : settings.threadTitlePrefix}
+          onValueChange={(value) => {
+            if (value === "none" || value === "mmdd") {
+              updateSettings({ threadTitlePrefix: value });
+            }
+          }}
+        >
+          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={gt`Thread title dates`}>
+            <SelectValue>
+              {(value: ThreadTitlePrefix | null) =>
+                value === null ? gt`Mixed` : messages(THREAD_TITLE_PREFIX_LABELS[value])
+              }
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem hideIndicator value="none">
+              {messages(THREAD_TITLE_PREFIX_LABELS.none)}
+            </SelectItem>
+            <SelectItem hideIndicator value="mmdd">
+              {messages(THREAD_TITLE_PREFIX_LABELS.mmdd)}
+            </SelectItem>
+          </SelectPopup>
+        </Select>
+      }
+    />
   );
 }
 
