@@ -55,6 +55,7 @@ import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
+import { ThreadGroupSuggestion, ThreadGroupSuggestionId } from "./threadGroupSuggestions.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
 import {
   OrchestrationSearchThreadsInput,
@@ -671,6 +672,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
+  groupSuggestion: Schema.optional(Schema.NullOr(ThreadGroupSuggestion)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
@@ -2859,6 +2861,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
+  groupSuggestion: Schema.optional(Schema.NullOr(ThreadGroupSuggestion)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2950,6 +2953,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activeOrderAt: OrchestrationV2ThreadShell.fields.activeOrderAt,
   tags: OrchestrationV2ThreadShell.fields.tags,
   group: OrchestrationV2ThreadShell.fields.group,
+  groupSuggestion: OrchestrationV2ThreadShell.fields.groupSuggestion,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
   opens: OrchestrationV2ThreadShell.fields.opens,
@@ -3766,6 +3770,27 @@ export const OrchestrationV2Command = Schema.Union([
     expectedGroup: Schema.optional(Schema.NullOr(ThreadGroup)),
   }),
   Schema.Struct({
+    /**
+     * Accepts a grouping proposal: the server groups each member thread and clears the proposal.
+     * `threadId` is the thread the user acted on; `suggestionId` is the guard, since a proposal the
+     * row no longer carries has already been answered.
+     */
+    type: Schema.Literal("thread.groupSuggestion.accept"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    suggestionId: ThreadGroupSuggestionId,
+  }),
+  Schema.Struct({
+    /**
+     * Refuses a grouping proposal for good. The id is remembered so the same set of threads is not
+     * offered again, and the proposal clears from every thread that still carries it.
+     */
+    type: Schema.Literal("thread.groupSuggestion.dismiss"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    suggestionId: ThreadGroupSuggestionId,
+  }),
+  Schema.Struct({
     /** Replaces the thread's tool switches; the next turn starts a session with them. */
     type: Schema.Literal("thread.tool-overrides.set"),
     commandId: CommandId,
@@ -4192,6 +4217,16 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
     value: Schema.Json,
+  }),
+  /**
+   * Attaches a proposal to one thread's row, naming in `suggestion.threadIds` the threads it would
+   * group. The pass issues one per member, since every command lands on a single thread's state.
+   */
+  Schema.Struct({
+    type: Schema.Literal("thread.groupSuggestion.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    suggestion: ThreadGroupSuggestion,
   }),
   // Guest share commands the server issues after checking T3 Connect and the guest token.
   Schema.Struct({
