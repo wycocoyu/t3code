@@ -14,8 +14,8 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -30,6 +30,10 @@ import { forkInheritedRunOrdinals, ProjectionStoreThreadNotFoundError } from "./
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 import { formatThreadTitleContext } from "@t3tools/provider-core/server/threadTitleContext";
+import {
+  rejectThreadTitleSubject,
+  stripThreadTitlePrefix,
+} from "@t3tools/provider-core/server/textGenerationUtils";
 import { timeoutResponse } from "@t3tools/provider-core/server/textGenerationOperations";
 
 export class ThreadTitleRegenerationService extends Context.Service<
@@ -59,6 +63,9 @@ type Outcome =
 const MAX_FAILURE_MESSAGE_LENGTH = 300;
 // Bounds all initial-title attempts; runners otherwise wait minutes each, keeping the shimmer on.
 const INITIAL_TITLE_TIMEOUT = "45 seconds";
+// A rename the user asked for is worth waiting on, but not forever: its marker would stay set.
+const REGENERATE_TITLE_TIMEOUT = "60 seconds";
+const TITLE_PREFIX_SEPARATOR = " | ";
 const isTextGenerationError = Schema.is(TextGenerationError);
 const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
 // An auth, permission or quota refusal fails the same way on every attempt.
@@ -74,6 +81,14 @@ function failureMessage(cause: Cause.Cause<unknown>): string {
   const detail = output.slice(output.lastIndexOf("\n") + 1).trimStart();
   if (detail.length <= MAX_FAILURE_MESSAGE_LENGTH) return detail;
   return `${graphemePrefix(detail, MAX_FAILURE_MESSAGE_LENGTH - 1)}…`;
+}
+
+/** `MMDD` from the thread's creation date, as the server's calendar sees it. */
+function threadTitleDatePrefix(createdAt: DateTime.Utc): string {
+  const date = DateTime.toDate(createdAt);
+  const month = `${date.getMonth() + 1}`.padStart(2, "0");
+  const day = `${date.getDate()}`.padStart(2, "0");
+  return `${month}${day}`;
 }
 
 const make = Effect.gen(function* () {
@@ -231,11 +246,20 @@ const make = Effect.gen(function* () {
         modelSelection: settings.textGenerationModelSelection,
         projectId: projection.thread.projectId,
       });
+      const rejection = rejectThreadTitleSubject(result.title);
+      if (rejection !== undefined) {
+        return { status: "failed" as const, message: rejection };
+      }
       const generatedTitle = result.title.trim();
-      return generatedTitle === "New thread" ||
-        (input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim())
+      // A placeholder answer is no rename, and a stamped one must not double the date the model gave.
+      if (generatedTitle === "New thread") return { status: "unchanged" as const };
+      const nextTitle =
+        settings.threadTitlePrefix === "none"
+          ? result.title
+          : `${threadTitleDatePrefix(projection.thread.createdAt)}${TITLE_PREFIX_SEPARATOR}${stripThreadTitlePrefix(generatedTitle)}`;
+      return input.kind.type === "regenerate" && nextTitle.trim() === projection.thread.title.trim()
         ? { status: "unchanged" as const }
-        : { status: "renamed" as const, title: result.title };
+        : { status: "renamed" as const, title: nextTitle };
     }).pipe(
       Effect.retry({
         times: input.kind.type === "initial" ? 2 : 0,
@@ -244,7 +268,8 @@ const make = Effect.gen(function* () {
       }),
       timeoutResponse({
         operation: "generateThreadTitle",
-        responseTimeout: input.kind.type === "initial" ? INITIAL_TITLE_TIMEOUT : undefined,
+        responseTimeout:
+          input.kind.type === "initial" ? INITIAL_TITLE_TIMEOUT : REGENERATE_TITLE_TIMEOUT,
       }),
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)

@@ -51,6 +51,9 @@ const liveRenamingSettings = {
   liveThreadTitleRenamingEnabled: true,
   liveThreadTitleRenamingDebounceSeconds: 15,
 } as const;
+// 2026-12-24 in every zone the app ships to, so the composed prefix is `1224` here.
+const seededClockMillis = Date.parse("2026-12-24T12:00:00.000Z");
+const datePrefixSettings = { threadTitlePrefix: "mmdd" } as const;
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
   model: "gpt-5.1-codex",
@@ -125,6 +128,7 @@ function createThread(input: {
   readonly command: string;
   readonly thread: string;
   readonly worktreePath?: string;
+  readonly title?: string;
 }) {
   return Effect.gen(function* () {
     const threads = yield* ThreadManagement.ThreadManagementService;
@@ -134,7 +138,7 @@ function createThread(input: {
       commandId: CommandId.make(input.command),
       threadId,
       projectId,
-      title: "Seed title",
+      title: input.title ?? "Seed title",
       modelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
@@ -727,6 +731,247 @@ describe("ThreadTitleRegenerationService", () => {
         yield* Fiber.interrupt(fiber);
 
         assert.isNotOk(projection.thread.titleRegeneration);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("stamps the creation date on a regenerated subject", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        settings: datePrefixSettings,
+        generateTitle: () => Effect.succeed({ title: "1224 | Drifted title" }),
+      });
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(seededClockMillis);
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "command:title:prefix:create",
+          thread: "thread:title:prefix",
+        });
+        yield* dispatchUserMessage({
+          command: "command:title:prefix:message",
+          threadId,
+          text: "Investigate the flaky login test",
+        });
+        const requestId = yield* armRegeneration({
+          command: "command:title:prefix:1",
+          threadId,
+        });
+
+        yield* service.execute({ threadId, requestId, kind: { type: "regenerate" } });
+
+        const projection = yield* threads.getThreadProjection(threadId);
+        assert.equal(projection.thread.title, "1224 | Drifted title");
+        assert.deepInclude(projection.thread.lastTitleRegeneration, {
+          requestId,
+          status: "renamed",
+        });
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("stamps the creation date on an initial subject", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        settings: datePrefixSettings,
+        generateTitle: () => Effect.succeed({ title: "Fix login redirect" }),
+      });
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(seededClockMillis);
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        // Only a placeholder title lets the first message ask for a subject, as on a fresh thread.
+        const threadId = yield* createThread({
+          command: "command:title:prefix-initial:create",
+          thread: "thread:title:prefix-initial",
+          title: placeholderThreadTitle("Project", 0),
+        });
+        const requestId = CommandId.make("command:title:prefix-initial:message");
+        yield* threads.dispatch({
+          type: "message.dispatch",
+          commandId: requestId,
+          threadId,
+          messageId: MessageId.make(`${requestId}:message`),
+          text: "Fix login redirect after the token refresh",
+          titleSeed: "Fix login redirect after the token refresh",
+          attachments: [],
+          modelSelection,
+          dispatchMode: { type: "defer_start" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        yield* service.execute({
+          threadId,
+          requestId,
+          kind: { type: "initial", messageId: MessageId.make(`${requestId}:message`) },
+        });
+
+        const projection = yield* threads.getThreadProjection(threadId);
+        assert.equal(projection.thread.title, "1224 | Fix login redirect");
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("keeps the title when only the stamped prefix would change", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        settings: datePrefixSettings,
+        generateTitle: () => Effect.succeed({ title: "Generated title" }),
+      });
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(seededClockMillis);
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "command:title:prefix-same:create",
+          thread: "thread:title:prefix-same",
+          title: "1224 | Generated title",
+        });
+        yield* dispatchUserMessage({
+          command: "command:title:prefix-same:message",
+          threadId,
+          text: "Investigate the flaky login test",
+        });
+        const requestId = yield* armRegeneration({
+          command: "command:title:prefix-same:1",
+          threadId,
+        });
+
+        yield* service.execute({ threadId, requestId, kind: { type: "regenerate" } });
+
+        const projection = yield* threads.getThreadProjection(threadId);
+        assert.equal(projection.thread.title, "1224 | Generated title");
+        assert.isNotOk(projection.thread.titleRegeneration);
+        assert.deepInclude(projection.thread.lastTitleRegeneration, {
+          requestId,
+          status: "unchanged",
+        });
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("leaves titles alone while the prefix setting stays none", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        generateTitle: () => Effect.succeed({ title: "0107 | Untouched subject" }),
+      });
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(seededClockMillis);
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "command:title:prefix-none:create",
+          thread: "thread:title:prefix-none",
+        });
+        yield* dispatchUserMessage({
+          command: "command:title:prefix-none:message",
+          threadId,
+          text: "Investigate the flaky login test",
+        });
+        const requestId = yield* armRegeneration({
+          command: "command:title:prefix-none:1",
+          threadId,
+        });
+
+        yield* service.execute({ threadId, requestId, kind: { type: "regenerate" } });
+
+        const projection = yield* threads.getThreadProjection(threadId);
+        assert.equal(projection.thread.title, "0107 | Untouched subject");
+        assert.deepInclude(projection.thread.lastTitleRegeneration, {
+          requestId,
+          status: "renamed",
+        });
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("keeps the title when the model returns prose instead of a subject", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        settings: datePrefixSettings,
+        generateTitle: () =>
+          Effect.succeed({ title: "Fix login\nIt breaks after the token refresh" }),
+      });
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(seededClockMillis);
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "command:title:prefix-reject:create",
+          thread: "thread:title:prefix-reject",
+        });
+        yield* dispatchUserMessage({
+          command: "command:title:prefix-reject:message",
+          threadId,
+          text: "Investigate the flaky login test",
+        });
+        const requestId = yield* armRegeneration({
+          command: "command:title:prefix-reject:1",
+          threadId,
+        });
+
+        yield* service.execute({ threadId, requestId, kind: { type: "regenerate" } });
+
+        const projection = yield* threads.getThreadProjection(threadId);
+        assert.equal(projection.thread.title, "Seed title");
+        assert.isNotOk(projection.thread.titleRegeneration);
+        assert.deepInclude(projection.thread.lastTitleRegeneration, {
+          requestId,
+          status: "failed",
+          message: "The model returned more than one line.",
+        });
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("gives up on a hung regeneration within a minute", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        generateTitle: () =>
+          Effect.sleep("180 seconds").pipe(
+            Effect.andThen(
+              Effect.fail(
+                new TextGenerationError({
+                  operation: "generateThreadTitle",
+                  detail: "Codex CLI request timed out.",
+                }),
+              ),
+            ),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+        const threadId = yield* createThread({
+          command: "command:title:regen-hang:create",
+          thread: "thread:title:regen-hang",
+        });
+        yield* dispatchUserMessage({
+          command: "command:title:regen-hang:message",
+          threadId,
+          text: "Fix the flaky login test",
+        });
+        const requestId = yield* armRegeneration({ command: "command:title:regen-hang", threadId });
+
+        const fiber = yield* Effect.forkChild(
+          service.execute({ threadId, requestId, kind: { type: "regenerate" } }),
+        );
+        yield* TestClock.adjust("59 seconds");
+        const armed = yield* threads.getThreadProjection(threadId);
+        assert.isOk(armed.thread.titleRegeneration);
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(fiber);
+
+        const projection = yield* threads.getThreadProjection(threadId);
+        assert.isNotOk(projection.thread.titleRegeneration);
+        assert.equal(projection.thread.title, "Seed title");
+        assert.deepInclude(projection.thread.lastTitleRegeneration, {
+          requestId,
+          status: "failed",
+          message: "Timed out after 60 seconds.",
+        });
       }).pipe(Effect.provide(harness.layer));
     }),
   );

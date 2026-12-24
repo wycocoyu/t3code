@@ -1513,6 +1513,14 @@ const LiveThreadTitleRenamingDebounceSeconds = Schema.Int.check(
   }),
 );
 
+/**
+ * What the server puts in front of a generated title. `mmdd` stamps the date the thread started,
+ * so the model only has to write the subject.
+ */
+export const ThreadTitlePrefix = Schema.Literals(["none", "mmdd"]);
+export type ThreadTitlePrefix = typeof ThreadTitlePrefix.Type;
+export const DEFAULT_THREAD_TITLE_PREFIX: ThreadTitlePrefix = "none";
+
 const UsageHistoryRetentionDays = Schema.Union([
   Schema.Int.check(Schema.isGreaterThan(0)),
   Schema.Literal("unlimited"),
@@ -1771,6 +1779,9 @@ export const ServerSettings = Schema.Struct({
     ),
   ),
   threadTitleInstructions: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  threadTitlePrefix: ThreadTitlePrefix.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_THREAD_TITLE_PREFIX)),
+  ),
   /** Beta: rename a running thread once its work has drifted from the title it was given. Off renames only on request. */
   liveThreadTitleRenamingEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -2512,6 +2523,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ghqCloneLayout: Schema.optionalKey(Schema.Boolean),
   textGenerationModelSelection: Schema.optionalKey(ModelSelectionPatch),
   threadTitleInstructions: Schema.optionalKey(TrimmedString),
+  threadTitlePrefix: Schema.optionalKey(ThreadTitlePrefix),
   liveThreadTitleRenamingEnabled: Schema.optionalKey(Schema.Boolean),
   liveThreadTitleRenamingDebounceSeconds: Schema.optionalKey(
     LiveThreadTitleRenamingDebounceSeconds,
