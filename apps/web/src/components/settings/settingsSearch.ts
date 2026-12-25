@@ -442,6 +442,16 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "sidebar-show-single-environment",
+    title: msg("Show device on single machine"),
+    to: "/settings/appearance",
+    searchTerms: [
+      msg(
+        "device machine environment host name show hide sidebar thread row single one computer laptop desktop duplicate",
+      ),
+    ],
+  },
+  {
     id: "effort-display",
     title: msg("Effort display"),
     to: "/settings/appearance",

@@ -7,8 +7,10 @@ import type { ComponentProps, RefObject } from "react";
 import { createStore, useStore } from "zustand";
 
 import { cn } from "~/lib/utils";
+import { useClientSettings } from "../../hooks/useSettings";
 import { textDirection } from "../../textDirection";
 import { SidebarMenuButton } from "../ui/sidebar";
+import { resolveSidebarEnvironmentLabel } from "./sidebarRowLayout";
 import { SidebarSearchResultRow } from "./SidebarThreadRow";
 
 type RowProps = ComponentProps<typeof SidebarSearchResultRow>;
@@ -123,6 +125,9 @@ export function SidebarThreadSearchResults({
   onFileDropThreads: RowProps["onFileDropThreads"];
 }) {
   const gt = useGT();
+  const showSingleEnvironment = useClientSettings(
+    (settings) => settings.sidebarShowSingleEnvironment,
+  );
   const highlight = useStore(props.highlight);
   const activeIndex = activeSearchResultIndex(props.resultKeys, highlight.key, false);
   const scrollIntoView = highlight.scrollIntoView || highlight.key === props.lostHighlightKey;
@@ -154,7 +159,12 @@ export function SidebarThreadSearchResults({
             project={props.projectByKey.get(projectKey) ?? null}
             projectIconFallbacks={props.projectIconFallbacksByKey.get(projectKey)}
             projectDisplayName={props.projectDisplayNameByKey.get(projectKey) ?? null}
-            environmentLabel={props.environmentLabelById.get(thread.environmentId) ?? null}
+            environmentLabel={resolveSidebarEnvironmentLabel(
+              props.environmentLabelById,
+              thread.environmentId,
+              showSingleEnvironment,
+            )}
+            environmentCardLabel={props.environmentLabelById.get(thread.environmentId) ?? null}
             environmentMachine={props.environmentMachineById.get(thread.environmentId) ?? "server"}
             providerEntryByInstanceId={
               props.providerEntriesByEnvironment.get(thread.environmentId) ?? EMPTY_PROVIDER_ENTRIES

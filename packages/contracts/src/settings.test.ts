@@ -184,6 +184,12 @@ describe("ClientSettings quit confirmation", () => {
   });
 });
 
+describe("ClientSettings sidebar single environment", () => {
+  it("hides the machine name on sidebar rows by default", () => {
+    expect(decodeClientSettings({}).sidebarShowSingleEnvironment).toBe(false);
+  });
+});
+
 describe("provider enabled defaults", () => {
   it("resolves instance enabled state with explicit false winning", () => {
     const cursor = ProviderDriverKind.make("cursor");

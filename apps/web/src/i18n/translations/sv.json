@@ -12523,5 +12523,9 @@
   "c92bbabf1eecd3d7": "Förfrågningar om att gå med i T3 Connect",
   "af82430ae1f4707a": "Visa en avisering när en maskin vill ansluta. Om du stänger aviseringen eller avslår förfrågan tystas nya aviseringar i 24 timmar.",
   "01a419e11bbdf6df": "Lägg till maskin",
-  "db97f5806fa2df30": "Rapporterat namn"
+  "db97f5806fa2df30": "Rapporterat namn",
+  "9634b24e0fb6638f": "Visa datornamnet i sidofältets trådrader även när bara en enhet är ansluten. Med flera anslutna enheter visas det alltid, om det inte har dolts i ”Sidofältets trådrader”.",
+  "41c7ccc82e23a258": "Återställ ”Visa enheten vid en enda dator” till standard",
+  "13c69f4f8a0cc027": "Visa enheten vid en enda dator",
+  "839951ef29da6c75": "enhet maskin miljö värd namn visa dölj sidofält tråd rad enskild en dator bärbar desktop duplicera"
 }

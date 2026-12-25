@@ -4,6 +4,15 @@ export * from "@t3tools/client-runtime/thread-row-layout";
 
 const SHARED_TEXT_CLASS_NAME = "min-w-0 max-w-max basis-0 grow-[100]";
 
+export function resolveSidebarEnvironmentLabel(
+  environmentLabelById: ReadonlyMap<string, string>,
+  environmentId: string,
+  showSingleEnvironment: boolean,
+): string | null {
+  if (!showSingleEnvironment && environmentLabelById.size <= 1) return null;
+  return environmentLabelById.get(environmentId) ?? null;
+}
+
 /**
  * Text items split a crowded line evenly and give back what they don't need, so a short branch
  * keeps its full width beside a long project name. Spacers get only what the text leaves over.

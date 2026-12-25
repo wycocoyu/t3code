@@ -12740,5 +12740,9 @@
   "c92bbabf1eecd3d7": "Solicitações de entrada no T3 Connect",
   "af82430ae1f4707a": "Mostrar uma notificação quando uma máquina solicitar acesso. Dispensar a notificação ou rejeitar a solicitação silencia novas notificações por 24 horas.",
   "01a419e11bbdf6df": "Adicionar máquina",
-  "db97f5806fa2df30": "Nome informado"
+  "db97f5806fa2df30": "Nome informado",
+  "9634b24e0fb6638f": "Mostre o nome da máquina nas linhas de thread da barra lateral mesmo quando só um dispositivo está conectado. Com vários dispositivos conectados, ele sempre aparece, salvo se ocultado em “Linhas de thread da barra lateral”.",
+  "41c7ccc82e23a258": "Redefinir “Mostrar o dispositivo com uma única máquina” para o padrão",
+  "13c69f4f8a0cc027": "Mostrar o dispositivo com uma única máquina",
+  "839951ef29da6c75": "dispositivo máquina ambiente host nome mostrar ocultar barra lateral thread linha único uma computador notebook desktop duplicado"
 }

@@ -1255,6 +1255,8 @@ describe("sidebar thread card layout", () => {
         bottom: ["terminals", "pullRequest", "issues", "spacer", "agents"],
       },
       heights: [64, 64, 82, 64, 64],
+      // One machine with the toggle off hides the device even where the layout places it.
+      showSingleEnvironment: false,
     },
     {
       name: "empty middle, title on the bottom line",
@@ -1289,6 +1291,8 @@ describe("sidebar thread card layout", () => {
   ])("$name: every card fits the height it reserves", async (row) => {
     const { layout, heights } = row;
     const environments = "environments" in row ? row.environments : 1;
+    // Layout mechanics assume the device renders, so the toggle stays on except where a row opts out.
+    const showSingleEnvironment = "showSingleEnvironment" in row ? row.showSingleEnvironment : true;
     const scale = ("fontSize" in row ? row.fontSize : 16) / 16;
     await using _viewport = await useDesktopViewport();
     using stack = new DisposableStack();
@@ -1304,7 +1308,11 @@ describe("sidebar thread card layout", () => {
     stack.defer(() => style.remove());
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarRowLayout: layout });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarRowLayout: layout,
+      sidebarShowSingleEnvironment: showSingleEnvironment,
+    });
     const shortProject = project("web");
     const longName = "a-project-name-long-enough-to-crowd-any-line-it-is-placed-on";
     const remoteId = EnvironmentId.make("remote");
@@ -1471,11 +1479,13 @@ describe("sidebar thread card layout", () => {
           timeLine === "top" ? 0 : timeLine === "bottom" ? lines.length - 1 : 1,
         );
       }
-      // The environment shows wherever the layout places it, as on main, even with one machine.
+      // The environment shows where the layout places it, but only with several machines or the toggle on.
       const resolved = resolveSidebarRowLayout(layout);
-      const placesEnvironment = (["top", "middle", "bottom"] as const).some((line) =>
+      const layoutPlacesEnvironment = (["top", "middle", "bottom"] as const).some((line) =>
         resolved[line].some((token) => token.id === "environment"),
       );
+      const placesEnvironment =
+        layoutPlacesEnvironment && (environments > 1 || showSingleEnvironment);
       const environmentLabel = state === "long" && environments === 2 ? remoteLabel : "This Mac";
       const showsEnvironment =
         card.querySelector(`[aria-label="${environmentLabel}"]`) !== null ||
