@@ -12849,5 +12849,9 @@
   "c92bbabf1eecd3d7": "Demandes d’accès à T3 Connect",
   "af82430ae1f4707a": "Afficher une notification lorsqu’une machine demande à rejoindre T3 Connect. Fermer la notification ou refuser la demande suspend les notifications pendant 24 heures.",
   "01a419e11bbdf6df": "Ajouter une machine",
-  "db97f5806fa2df30": "Nom déclaré"
+  "db97f5806fa2df30": "Nom déclaré",
+  "9634b24e0fb6638f": "Afficher le nom de la machine sur les lignes de fil de la barre latérale même quand un seul appareil est connecté. Avec plusieurs appareils connectés, il s’affiche toujours, sauf s’il est masqué dans « Lignes de fil de la barre latérale ».",
+  "41c7ccc82e23a258": "Réinitialiser « Afficher l’appareil avec une seule machine » à la valeur par défaut",
+  "13c69f4f8a0cc027": "Afficher l’appareil avec une seule machine",
+  "839951ef29da6c75": "appareil machine environnement hôte nom afficher masquer barre latérale fil ligne seul une ordinateur portable bureau doublon"
 }

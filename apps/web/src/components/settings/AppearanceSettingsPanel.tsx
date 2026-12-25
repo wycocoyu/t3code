@@ -370,6 +370,33 @@ export function AppearanceSettingsPanel() {
         <ThreadDetailsItemsRow />
         <SidebarRowLayoutRow />
         <SettingsRow
+          {...searchableSetting("sidebar-show-single-environment")}
+          description={gt`Show the machine name on sidebar thread rows even when only one device is connected. Multiple connected devices always show it unless hidden in Sidebar thread rows.`}
+          resetAction={
+            settings.sidebarShowSingleEnvironment !==
+            DEFAULT_UNIFIED_SETTINGS.sidebarShowSingleEnvironment ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset device name on single machine to default`}
+                onClick={() =>
+                  updateSettings({
+                    sidebarShowSingleEnvironment:
+                      DEFAULT_UNIFIED_SETTINGS.sidebarShowSingleEnvironment,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.sidebarShowSingleEnvironment}
+              onCheckedChange={(checked) =>
+                updateSettings({ sidebarShowSingleEnvironment: Boolean(checked) })
+              }
+              aria-label={gt`Show device on single machine`}
+            />
+          }
+        />
+        <SettingsRow
           {...searchableSetting("effort-display")}
           description={gt`Show reasoning effort in the composer as its name, such as High, or as bars.`}
           resetAction={

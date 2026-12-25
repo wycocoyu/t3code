@@ -329,7 +329,7 @@ function SidebarThreadTooltip({
   project,
   projectIconFallbacks,
   projectDisplayName,
-  environmentLabel,
+  environmentCardLabel,
   environmentMachine,
   providerEntry,
   providerEntryByInstanceId,
@@ -344,7 +344,7 @@ function SidebarThreadTooltip({
   project: ProjectFaviconProject | null;
   projectIconFallbacks: ReadonlyArray<ProjectFaviconProject>;
   projectDisplayName: string | null;
-  environmentLabel: string | null;
+  environmentCardLabel: string | null;
   environmentMachine: EnvironmentMachineKind;
   providerEntry: SidebarProviderEntry | null;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
@@ -400,7 +400,7 @@ function SidebarThreadTooltip({
             </div>
           </div>
         ) : null}
-        {environmentLabel ? (
+        {environmentCardLabel ? (
           <div className="flex min-w-0 items-center gap-2">
             <EnvironmentMachineIcon
               kind={environmentMachine}
@@ -408,9 +408,9 @@ function SidebarThreadTooltip({
             />
             <div
               className="min-w-0 truncate text-foreground/75"
-              dir={textDirection(environmentLabel)}
+              dir={textDirection(environmentCardLabel)}
             >
-              {environmentLabel}
+              {environmentCardLabel}
             </div>
           </div>
         ) : null}
@@ -933,6 +933,7 @@ type SidebarThreadRowProps = {
   readOpensPullRequestsInRightPanel: () => boolean;
   jumpLabel: string | null;
   environmentLabel: string | null;
+  environmentCardLabel: string | null;
   environmentMachine: EnvironmentMachineKind;
   project: EnvironmentProject | null;
   /** Projects whose icons the row tries, in order, when its own checkout has none. */
@@ -1179,7 +1180,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       project={props.project}
       projectIconFallbacks={projectIconFallbacks}
       projectDisplayName={props.projectDisplayName}
-      environmentLabel={props.environmentLabel}
+      environmentCardLabel={props.environmentCardLabel}
       environmentMachine={props.environmentMachine}
       providerEntry={providerEntry}
       providerEntryByInstanceId={props.providerEntryByInstanceId}
@@ -2410,6 +2411,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   projectIconFallbacks?: ReadonlyArray<EnvironmentProject> | undefined;
   projectDisplayName: string | null;
   environmentLabel: string | null;
+  environmentCardLabel: string | null;
   environmentMachine: EnvironmentMachineKind;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
   isHighlighted: boolean;
@@ -2519,7 +2521,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
             project={props.project}
             projectIconFallbacks={projectIconFallbacks}
             projectDisplayName={props.projectDisplayName}
-            environmentLabel={props.environmentLabel}
+            environmentCardLabel={props.environmentCardLabel}
             environmentMachine={props.environmentMachine}
             providerEntry={providerEntry}
             providerEntryByInstanceId={props.providerEntryByInstanceId}

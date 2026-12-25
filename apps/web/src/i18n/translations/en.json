@@ -12249,5 +12249,9 @@
   "c92bbabf1eecd3d7": "T3 Connect join requests",
   "af82430ae1f4707a": "Show a notification when a machine asks to join. Dismissing or rejecting a request silences new notifications for 24 hours.",
   "01a419e11bbdf6df": "Add machine",
-  "db97f5806fa2df30": "Reported name"
+  "db97f5806fa2df30": "Reported name",
+  "9634b24e0fb6638f": "Show the machine name on sidebar thread rows even when only one device is connected. Multiple connected devices always show it unless hidden in Sidebar thread rows.",
+  "41c7ccc82e23a258": "Reset device name on single machine to default",
+  "13c69f4f8a0cc027": "Show device on single machine",
+  "839951ef29da6c75": "device machine environment host name show hide sidebar thread row single one computer laptop desktop duplicate"
 }

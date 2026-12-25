@@ -13029,5 +13029,9 @@
   "c92bbabf1eecd3d7": "Beitrittsanfragen für T3 Connect",
   "af82430ae1f4707a": "Benachrichtigen, wenn eine Maschine beitreten möchte. Wenn du die Benachrichtigung schließt oder die Anfrage ablehnst, erhältst du 24 Stunden lang keine neuen Benachrichtigungen.",
   "01a419e11bbdf6df": "Maschine hinzufügen",
-  "db97f5806fa2df30": "Gemeldeter Name"
+  "db97f5806fa2df30": "Gemeldeter Name",
+  "9634b24e0fb6638f": "Rechnernamen in den Thread-Zeilen der Seitenleiste anzeigen, auch wenn nur ein Gerät verbunden ist. Bei mehreren verbundenen Geräten wird er immer angezeigt, außer er ist in „Thread-Zeilen der Seitenleiste“ ausgeblendet.",
+  "41c7ccc82e23a258": "„Gerät bei nur einem Rechner anzeigen“ auf Standard zurücksetzen",
+  "13c69f4f8a0cc027": "Gerät bei nur einem Rechner anzeigen",
+  "839951ef29da6c75": "gerät maschine umgebung host name anzeigen ausblenden seitenleiste thread zeile einzeln eine rechner laptop desktop doppelung"
 }

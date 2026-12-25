@@ -12780,5 +12780,9 @@
   "c92bbabf1eecd3d7": "Solicitudes de acceso a T3 Connect",
   "af82430ae1f4707a": "Recibe una notificación cuando una máquina solicite unirse. Si descartas la notificación o rechazas la solicitud, se silenciarán las notificaciones durante 24 horas.",
   "01a419e11bbdf6df": "Añadir máquina",
-  "db97f5806fa2df30": "Nombre declarado"
+  "db97f5806fa2df30": "Nombre declarado",
+  "9634b24e0fb6638f": "Muestra el nombre del equipo en las filas de hilos de la barra lateral aunque solo haya un dispositivo conectado. Con varios dispositivos conectados siempre se muestra, salvo que esté oculto en «Filas de hilos de la barra lateral».",
+  "41c7ccc82e23a258": "Restablecer «Mostrar el dispositivo con un solo equipo» al valor predeterminado",
+  "13c69f4f8a0cc027": "Mostrar el dispositivo con un solo equipo",
+  "839951ef29da6c75": "dispositivo máquina equipo entorno host nombre mostrar ocultar barra lateral hilo fila único una ordenador portátil escritorio duplicado"
 }
