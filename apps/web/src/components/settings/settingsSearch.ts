@@ -18,6 +18,7 @@ import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import type { MessageResolver } from "../../i18n/messages";
 import { commandLabel } from "./KeybindingsSettings.logic";
 import type { ResolvedSettingsScope } from "./settingsScope";
+import { enhancementSearchItems } from "./enhancements/searchItems";
 
 export type SettingsPath =
   | "/settings/projects"
@@ -42,6 +43,7 @@ export type SettingsPath =
   | "/settings/secrets"
   | "/settings/maintenance"
   | "/settings/labs"
+  | "/settings/enhancements"
   | "/settings/about"
   | "/settings/archived";
 
@@ -125,6 +127,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string | Msg
   "/settings/secrets": msg("Secrets"),
   "/settings/maintenance": msg("Maintenance"),
   "/settings/labs": msg("Labs"),
+  "/settings/enhancements": msg("Enhancements"),
   "/settings/about": msg("About"),
   "/settings/voice": msg("Voice"),
   "/settings/archived": msg({
@@ -182,7 +185,13 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   {
     heading: msg("More"),
     headingHidden: true,
-    paths: ["/settings/maintenance", "/settings/labs", "/settings/about", "/settings/archived"],
+    paths: [
+      "/settings/maintenance",
+      "/settings/labs",
+      "/settings/enhancements",
+      "/settings/about",
+      "/settings/archived",
+    ],
   },
 ];
 
@@ -432,16 +441,6 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "sidebar-show-single-environment",
-    title: msg("Show device on single machine"),
-    to: "/settings/appearance",
-    searchTerms: [
-      msg(
-        "device machine environment host name show hide sidebar thread row single one computer laptop desktop duplicate",
-      ),
-    ],
-  },
-  {
     id: "effort-display",
     title: msg("Effort display"),
     to: "/settings/appearance",
@@ -517,12 +516,6 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/appearance",
   },
   {
-    id: "provider-marks",
-    title: msg("Provider marks"),
-    to: "/settings/appearance",
-    searchTerms: [msg("hide logo icon mark pi codex claude ugly model picker sidebar")],
-  },
-  {
     id: "shared-panel-width",
     title: msg("Shared panel width"),
     to: "/settings/appearance",
@@ -586,57 +579,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [
       msg(
         "beta group related threads sidebar machines add to group move to group organize by topic projects forks subagents",
-      ),
-    ],
-  },
-  {
-    id: "thread-group-suggestions",
-    title: msg("Thread grouping suggestions"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg(
-        "beta suggest group similar threads proposal propose accept dismiss ignore reason organize by topic automatic clustering",
-      ),
-    ],
-  },
-  {
-    id: "thread-group-suggestion-model",
-    title: msg("Grouping suggestion model"),
-    to: "/settings/labs",
-    // Shown only while suggestions are on, so search lands on the switch that turns them on.
-    targetId: "thread-group-suggestions",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg(
-        "beta suggest group model text generator cheap fast follow thread titles naming proposals",
-      ),
-    ],
-  },
-  {
-    id: "live-thread-titles",
-    title: msg("Rename running threads"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("beta live title rename regenerate drift running thread intent name")],
-  },
-  {
-    id: "live-thread-title-window",
-    title: msg("Rename window"),
-    to: "/settings/labs",
-    // Shown only while live renaming is on, so search lands on the switch that turns it on.
-    targetId: "live-thread-titles",
-    scope: "environment-defaults",
-    searchTerms: [msg("live title rename window seconds quiet debounce delay regenerate")],
-  },
-  {
-    id: "thread-title-prefix",
-    title: msg("Thread title dates"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg(
-        "beta date prefix day month mmdd stamp numbering generated thread title convention order",
       ),
     ],
   },
@@ -1879,6 +1821,7 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("new 1password vault op cli account")],
     secretProvidersOnly: true,
   },
+  ...enhancementSearchItems,
   {
     id: "archive",
     title: msg("Archived threads"),
@@ -1914,6 +1857,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/tools": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
+  "/settings/enhancements": null,
   "/settings/about": null,
   "/settings/archived": "project-defaults",
 };
@@ -1928,6 +1872,7 @@ const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/appearance",
   "/settings/source-control",
   "/settings/connections",
+  "/settings/labs",
   ...RENAMED_SETTINGS_PATHS.keys(),
 ]);
 // Section anchors that moved but are not search results themselves.

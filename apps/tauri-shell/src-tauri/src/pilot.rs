@@ -129,10 +129,10 @@ const PILOT_SCRIPT: &str = r##"
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await sleep(600);
 
-      location.hash = "#/settings/labs";
+      location.hash = "#/settings/enhancements";
       await sleep(3500);
       const body = text();
-      step("05-labs", body.slice(0, 900));
+      step("05-enhancements", body.slice(0, 900));
       const sw = [...document.querySelectorAll('[role="switch"], button[aria-checked]')].find((el) => {
         let node = el;
         for (let d = 0; d < 6 && node.parentElement; d++) {
@@ -212,9 +212,7 @@ const PILOT_SCRIPT: &str = r##"
           )
         : false;
       step("03-nondefault", String(reset) + "|row=" + (row ? (row.innerText || "").replace(/\s+/g, " ").slice(0, 160) : "NO ROW"));
-      // The prefix control lives on the Labs page (apps/web/src/components/settings/LabsSettingsPanel.tsx,
-      // row "Thread title dates"), and the shell boots in Chinese, so match both locales.
-      location.hash = "#/settings/labs";
+      location.hash = "#/settings/enhancements";
       await sleep(3500);
       const rowLabel = /会话标题日期|Thread title dates/i;
       const triggers = () =>
@@ -267,7 +265,7 @@ const PILOT_SCRIPT: &str = r##"
       // The shell boots in Chinese, so match both locales for every label below.
       const groupLabel = /会话分组建议|Thread grouping suggestions/i;
       const modelLabel = /分组建议模型|Grouping suggestion model/i;
-      location.hash = "#/settings/labs";
+      location.hash = "#/settings/enhancements";
       let sw = null;
       for (let i = 0; i < 15; i++) {
         await sleep(2000);
@@ -276,10 +274,8 @@ const PILOT_SCRIPT: &str = r##"
       }
       step("02-switch", sw ? "found checked=" + String(sw.getAttribute("aria-checked")) : "NO CONTROL");
       if (!sw) {
-        // Route and control counts, which say whether the Labs page mounted at all, rather than the
-        // body prefix, which is the sidebar on every route including this one.
         step(
-          "02b-labs",
+          "02b-enhancements",
           "route=" + location.hash +
             "|settingRows=" + document.querySelectorAll("[data-slot=settings-row]").length +
             "|switches=" + document.querySelectorAll('[role="switch"]').length +
@@ -298,8 +294,6 @@ const PILOT_SCRIPT: &str = r##"
         step("02c-turned-on", "checked=" + String(sw.getAttribute("aria-checked")));
       }
 
-      // The model row only exists while the switch is on, and it lives on this Labs page rather
-      // than the threads page: the row it follows is a Labs row.
       const trigger = byLabel(modelLabel, '[data-slot="select-trigger"], [role="combobox"]');
       step(
         "03-model",

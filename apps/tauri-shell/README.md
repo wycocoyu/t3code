@@ -197,29 +197,29 @@ TAURI_CONFIG='{"identifier":"dev.t3code.shellverify"}' cargo build
 `T3_SHELL_PILOT=1` 配合 `T3_SHELL_PILOT_MODE` 在 webview 里点真实 UI，进度以 `s=pilot` 上报到
 `t3-home/shell-boot.log`：
 
-| 模式             | 验的东西                                                                                       |
-| :--------------- | :--------------------------------------------------------------------------------------------- |
-| `thread`（默认） | 发一条消息、等子线程与分组树形成                                                               |
-| `group`          | 行右键菜单的移除分组与新建分组全路径                                                           |
-| `providers`      | 欢迎页「添加更多智能体」里启用 Pi                                                              |
-| `features`       | 顶层分组入口与 Labs 的实时改名开关                                                             |
-| `titles`         | 种子是否真生效：Threads → Advanced 读标题指令与 Reset，Labs 读「会话标题日期」下拉当前选项     |
-| `suggest`        | 分组提案真机链路：侧栏行数 → Labs 开关（关则打开）→ 模型行当前值 → 等提案出现 → 行菜单确认入组 |
-| `reply`          | 先点开侧栏已有会话，再往该会话自己的输入框发一条，观察标题会不会重命名或出现双盖章             |
+| 模式             | 验的东西                                                                                                         |
+| :--------------- | :--------------------------------------------------------------------------------------------------------------- |
+| `thread`（默认） | 发一条消息、等子线程与分组树形成                                                                                 |
+| `group`          | 行右键菜单的移除分组与新建分组全路径                                                                             |
+| `providers`      | 欢迎页「添加更多智能体」里启用 Pi                                                                                |
+| `features`       | 顶层分组入口与「增强功能」中的实时改名开关                                                                       |
+| `titles`         | 种子是否真生效：Threads → Advanced 读标题指令与 Reset，在「增强功能」中读「会话标题日期」下拉当前选项            |
+| `suggest`        | 分组提案真机链路：侧栏行数 →「增强功能」中的分组建议开关（关则打开）→ 模型行当前值 → 等提案出现 → 行菜单确认入组 |
+| `reply`          | 先点开侧栏已有会话，再往该会话自己的输入框发一条，观察标题会不会重命名或出现双盖章                               |
 
 读 `titles` 的输出时注意：`03-nondefault` 行里 `row=` 常常是空的，Base UI 的 settings-row 容器不一定有
 可取 `innerText` 的文本节点。判断依据只看第一个布尔值（是否存在 Reset 入口）与`02-instructions` 的文本域内容，别把空白读成“没生效”。
-同样的坑在 `04-prefix`：Labs 的下拉控件不一定带 `aria-label`，匹配不上时会打印
+同样的坑在 `04-prefix`：「增强功能」的下拉控件不一定带 `aria-label`，匹配不上时会打印
 `NO CONTROL seen=...`。那一串 `seen=` 是页面上真实存在的下拉，先照它核对标签，别把它读成“控件没渲染”。
 
 读 `suggest` 的输出时注意四点。其一，开关和模型行都是按控件自己的 `aria-label` 匹配的
 （`Thread grouping suggestions` / `会话分组建议`，`Grouping suggestion model` / `分组建议模型`），
 不再走 settings-row 容器的 `innerText`，就是上面 `titles` 那段记录的坑。
-其二，`02-switch` 只报 found 与 `aria-checked`；找不到时 `02b-labs` 打的是
-`route=|settingRows=|switches=|titles=`，靠这几项判断 Labs 有没有挂载 —— body 开头永远是侧栏，
+其二，`02-switch` 只报 found 与 `aria-checked`；找不到时 `02b-enhancements` 打的是
+`route=|settingRows=|switches=|titles=`，靠这几项判断「增强功能」页面是否加载 —— body 开头永远是侧栏，
 设置页也在同一个壳里，所以上 `text()` 前几百字区分不了页面。
-其三，`02c-turned-on` 说明开关是本 pilot 按下去的，起点是 Labs 的默认关；`03-model` 读的是
-**Labs 页**而不是 Threads 页——模型行嵌在「会话分组建议」这一行里面，只有开关为开时才渲染，
+其三，`02c-turned-on` 说明开关是本 pilot 按下去的，分组建议默认关闭。`03-model` 读的是
+**增强功能**页的模型选择。模型行嵌在「会话分组建议」这一行里面，只有开关为开时才渲染，
 所以 `NO CONTROL` 在开关为关时是正确结果而不是缺陷。其四，`04-proposal` 分开打
 `name=|counts=|reason=`：一行式（`slim` / 文件夹）行的提案是个 chip，分组名在按钮里、理由只在 tooltip
 里，所以那种行会报 `reason=tooltip-only`，这不是翻译缺失；`04-proposal :: NONE` 只说明 180 秒内

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { ProviderInstanceEntry } from "../../providerInstances";
-import type { ModelEsque } from "../chat/providerIconUtils";
+import type { ProviderInstanceEntry } from "~/providerInstances";
+import type { ModelEsque } from "../../chat/providerIconUtils";
 
 import {
   buildGroupSuggestionModelOptions,
