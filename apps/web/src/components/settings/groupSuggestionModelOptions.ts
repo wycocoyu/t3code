@@ -1,4 +1,5 @@
-import { type ModelSelection, ProviderInstanceId } from "@t3tools/contracts";
+import { type ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { getDisplayModelName, type ModelEsque } from "../chat/providerIconUtils";
 

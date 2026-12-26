@@ -10,7 +10,7 @@ import * as Ref from "effect/Ref";
 import * as Logger from "effect/Logger";
 import * as Console from "effect/Console";
 import * as NodeUtil from "node:util";
-import type { DatabaseMigrationProgress as Progress } from "@t3tools/contracts";
+import type { DatabaseMigrationProgress as Progress } from "@t3tools/contracts/server";
 import {
   databaseMigrationProgress,
   DATABASE_MIGRATION_PROGRESS_MESSAGE,
@@ -39,6 +39,26 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
+  it.effect("upgrades the fork's grouping migration without losing dismissals", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 179 });
+      yield* sql`CREATE TABLE thread_group_suggestion_dismissals (suggestion_id TEXT PRIMARY KEY)`;
+      yield* sql`INSERT INTO thread_group_suggestion_dismissals VALUES ('saved')`;
+      yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (180, 'ThreadGroupSuggestionDismissals')`;
+      yield* runMigrations();
+      assert.deepStrictEqual(
+        (yield* history).filter(([id]) => id >= 180),
+        migrationManifest.filter(([id]) => id >= 180),
+      );
+      assert.deepStrictEqual(
+        yield* sql`SELECT suggestion_id FROM thread_group_suggestion_dismissals`,
+        [{ suggestion_id: "saved" }],
+      );
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("refuses to start when another migration took a V2 id", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -202,6 +222,29 @@ describe("runMigrations", () => {
       const details = rows.map((row) => row.detail).join("\n");
       assert.include(details, "orchestration_v2_projection_provider_threads_native_id_idx");
       assert.include(details, "<expr>=?");
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("builds the authored and resuming message indexes past a malformed user message", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 183 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES ('broken', 'thread-a', 'user', 0, '2026-01-01', '2026-01-01', 'not json')
+      `;
+
+      yield* runMigrations({ toMigrationInclusive: 186 });
+
+      const indexes = yield* sql`PRAGMA index_list(orchestration_v2_projection_messages)`;
+      assert.includeMembers(
+        indexes.map((index) => index.name),
+        [
+          "orchestration_v2_projection_messages_latest_authored_idx",
+          "orchestration_v2_projection_messages_resuming_idx",
+        ],
+      );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

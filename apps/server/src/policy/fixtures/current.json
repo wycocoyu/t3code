@@ -64,7 +64,6 @@
     "keepAwakeWhileAgentsWork": { "value": true, "locked": true },
     "liveThreadTitleRenamingDebounceSeconds": { "value": 120, "locked": true },
     "liveThreadTitleRenamingEnabled": { "value": false, "locked": true },
-    "mcpGatewayEnabled": { "value": false, "locked": true },
     "mcpServers": { "value": {}, "locked": true },
     "newWorktreesStartFromOrigin": { "value": true, "locked": true },
     "offeredSourceControlProviders": { "value": {}, "locked": true },
@@ -87,7 +86,6 @@
     "sidebarAutoSettleKeepPullRequests": { "value": false, "locked": true },
     "sidebarAutoSettleOnMerge": { "value": true, "locked": true },
     "simlockDeviceHosts": { "value": [], "locked": true },
-    "simlockDeviceHostsEnabled": { "value": false, "locked": true },
     "snoozeLimitedThreads": { "value": false, "locked": true },
     "snoozePresets": {
       "value": [
@@ -165,6 +163,7 @@
     "previewTunnel": false,
     "worktreeLayoutCommands": false,
     "linkedEnvironments": false,
+    "mcpGateway": false,
     "providers": {
       "allowedDrivers": [
         "codex",
@@ -176,6 +175,7 @@
         "kiro",
         "pi",
         "muse",
+        "githubCopilot",
         "acpRegistry"
       ],
       "instances": {

@@ -3,19 +3,21 @@ import * as NodeCrypto from "node:crypto";
 
 import {
   CommandId,
-  GROUP_SUGGESTION_REASON_MAX_LENGTH,
   type IsoDateTime,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  GROUP_SUGGESTION_REASON_MAX_LENGTH,
   MAX_GROUP_SUGGESTIONS_PER_PASS,
   MAX_THREADS_PER_GROUP_SUGGESTION,
   MIN_GROUP_SUGGESTION_CONFIDENCE,
   MIN_THREADS_PER_GROUP_SUGGESTION,
-  type ProjectId,
-  type ServerSettingsError,
-  TextGenerationError,
   ThreadGroupSuggestion,
   type ThreadGroupSuggestionId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadGroupSuggestions";
+import { type ServerSettingsError } from "@t3tools/contracts/settings";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import * as Context from "effect/Context";
 import type * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as DateTime from "effect/DateTime";

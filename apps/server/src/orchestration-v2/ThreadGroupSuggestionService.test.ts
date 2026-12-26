@@ -1,13 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  CommandId,
-  EventId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-  type ThreadGroupSuggestion,
-} from "@t3tools/contracts";
+import { CommandId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { type ThreadGroupSuggestion } from "@t3tools/contracts/threadGroupSuggestions";
 import type * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

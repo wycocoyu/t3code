@@ -370,7 +370,8 @@ fn bridge_script(http_base: &str, token: &str, report_port: u16, probe: bool) ->
   }};
   let bearer = null;
   let bearerAt = 0;
-  const exchange = async () => {{
+  const exchange = async (rejectedToken) => {{
+    if (bearer === rejectedToken) bearer = null;
     if (bearer && Date.now() - bearerAt < 3600000) return bearer;
     for (let i = 0; i < 40; i++) {{
       try {{
@@ -480,7 +481,7 @@ fn bridge_script(http_base: &str, token: &str, report_port: u16, probe: bool) ->
     getLocalEnvironmentEnabled: () => true,
     setLocalEnvironmentEnabled: async () => {{}},
     getLocalEnvironmentBootstraps: () => [BOOTSTRAP],
-    getLocalEnvironmentBearerToken: () => exchange(),
+    getLocalEnvironmentBearerToken: exchange,
     getHostEnvironmentId: async () => "primary",
 
     // files

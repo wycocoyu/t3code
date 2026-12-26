@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { ThreadGroupSuggestion } from "@t3tools/contracts";
+import type { ThreadGroupSuggestion } from "@t3tools/contracts/threadGroupSuggestions";
 
 import { groupSuggestionAffordances } from "./groupSuggestions";
 

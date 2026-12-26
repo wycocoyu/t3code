@@ -1,4 +1,5 @@
-import { IsoDateTime, ThreadGroupSuggestionId, ThreadId } from "@t3tools/contracts";
+import { IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ThreadGroupSuggestionId } from "@t3tools/contracts/threadGroupSuggestions";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -53,6 +54,18 @@ const retentionCutoff = Effect.map(DateTime.now, (now) =>
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS thread_group_suggestion_dismissals (
+      suggestion_id TEXT PRIMARY KEY,
+      thread_ids_json TEXT NOT NULL,
+      dismissed_at TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS thread_group_suggestion_dismissals_time_idx
+    ON thread_group_suggestion_dismissals(dismissed_at)
+  `;
 
   const recordRow = SqlSchema.void({
     Request: ThreadGroupSuggestionDismissal,
