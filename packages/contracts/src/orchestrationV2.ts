@@ -675,6 +675,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   groupSuggestion: Schema.optional(Schema.NullOr(ThreadGroupSuggestion)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** When the last result before the latest quiet scheduled runs came in. Read only while `latestRunQuiet`. */
+  lastResultAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -932,7 +934,7 @@ const WorktreeLaunchStrategy = Schema.Struct({
   branch: Schema.optional(GitRefName),
   startFromOrigin: Schema.optional(Schema.Boolean),
   repositories: Schema.optional(
-    Schema.Array(Schema.Struct({ path: TrimmedNonEmptyString }))
+    Schema.Array(Schema.Struct({ path: NonBlankString }))
       .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
       .annotate({
         description: "Tracked Git folders to give a worktree. Default: all, or none above 8.",
@@ -961,6 +963,8 @@ export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
   typeof OrchestrationV2ThreadLaunchWorkspaceStrategy.Type;
 
 export const ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE = "workspace_preparation_failed";
+/** On a failed run or a rejected command: background work blocks it until the user presses Stop. */
+export const ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE = "background_work_running";
 
 /** What a run returned as data: a value the server accepted against the run's `outputSchema`. */
 export const OrchestrationV2RunOutput = Schema.Struct({
@@ -1249,6 +1253,18 @@ export function orchestrationV2SubagentDisplayStatus(
   return subagent.status === "idle" && subagent.parked === true ? "waiting" : subagent.status;
 }
 
+const NATIVE_SUBAGENT_STOP_DRIVERS: ReadonlySet<string> = new Set(["claudeAgent", "githubCopilot"]);
+
+/** Whether the agent that started this subagent can stop it alone, leaving its own turn running. */
+export const canStopNativeSubagent = (
+  subagent: Pick<OrchestrationV2Subagent, "origin" | "driver" | "runId" | "nativeTaskRef">,
+) =>
+  subagent.origin === "provider_native" &&
+  NATIVE_SUBAGENT_STOP_DRIVERS.has(subagent.driver) &&
+  subagent.runId !== null &&
+  subagent.nativeTaskRef?.strength === "strong" &&
+  subagent.nativeTaskRef.nativeId !== null;
+
 export function isOrchestrationV2WorkActive(
   status: OrchestrationV2ExecutionNode["status"],
 ): boolean {
@@ -1414,6 +1430,14 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
   ),
   /** MCP app notes already in the Claude session's history: note key to a digest of its text. */
   claudeDeliveredAppContext: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  /** Digests of the T3 instructions already in this native conversation's history. */
+  deliveredInstructions: Schema.optional(
+    Schema.Struct({
+      nativeThreadId: TrimmedNonEmptyString,
+      instructions: Schema.optional(Schema.String),
+      runtimeInstructions: Schema.optional(Schema.String),
+    }),
+  ),
 });
 export type OrchestrationV2ProviderThreadNativeMetadata =
   typeof OrchestrationV2ProviderThreadNativeMetadata.Type;
@@ -1431,6 +1455,8 @@ export type OrchestrationV2ProviderGoalStatus = typeof OrchestrationV2ProviderGo
 export const OrchestrationV2ProviderGoal = Schema.Struct({
   objective: TrimmedNonEmptyString,
   status: OrchestrationV2ProviderGoalStatus,
+  /** Tells a watch this goal started from an older one; absent when the provider does not say. */
+  startedAt: Schema.optional(IsoDateTime),
   resumeOnWake: Schema.optional(Schema.Literal(true)),
   tokensUsed: Schema.optional(NonNegativeInt),
   tokenBudget: Schema.optional(Schema.NullOr(NonNegativeInt)),
@@ -1484,6 +1510,9 @@ export const OrchestrationV2HistoricalMessage = Schema.Struct({
   usageLimitResume: Schema.optional(Schema.Boolean),
   /** Set when the text is a compaction command: false when it was sent with attachments. */
   compactionCommand: Schema.optional(Schema.Boolean),
+  /** What the user attached to the message, kept apart from `text` so it can be left out alone. */
+  attachedComments: Schema.optional(Schema.String),
+  attachedExcerpts: Schema.optional(Schema.String),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   itemId: TurnItemId,
@@ -1724,6 +1753,13 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
     Schema.Struct({
       kind: Schema.Literal("monitor"),
       pullRequest: Schema.optional(MonitorPullRequestStamp),
+      /** Only for an approval-only notice. Keep the bounded list so later scans can extend it while queued. */
+      approvalBatch: Schema.optional(
+        Schema.Struct({
+          total: PositiveInt,
+          lines: Schema.Array(Schema.String),
+        }),
+      ),
       /** The other pull requests one wake covers; outdated ones leave it before it starts. */
       otherPullRequests: Schema.optional(Schema.Array(MonitorPullRequestStamp)),
     }),
@@ -1794,6 +1830,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
       taskIds: Schema.Array(NodeId),
     }),
   ),
+  /** The fresh scheduled session whose question this message answers, which it continues. */
+  askingProviderThreadId: Schema.optional(ProviderThreadId),
 });
 export type OrchestrationV2ConversationMessage = typeof OrchestrationV2ConversationMessage.Type;
 
@@ -2864,6 +2902,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   groupSuggestion: Schema.optional(Schema.NullOr(ThreadGroupSuggestion)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** The result a quiet latest run leaves unread. Absent from older servers. */
+  lastResultAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(
@@ -2878,6 +2918,15 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   deletedAt: Schema.NullOr(Schema.DateTimeUtc),
 });
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
+
+/** The completion that mark-unread rewinds the visit to just before. */
+export const latestResultCompletedAt = (
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    "latestRunQuiet" | "lastResultAt" | "latestRunCompletedAt"
+  >,
+) =>
+  (shell.latestRunQuiet === true ? shell.lastResultAt : null) ?? shell.latestRunCompletedAt ?? null;
 
 export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   createdBy: Schema.optionalKey(OrchestrationV2ThreadShell.fields.createdBy),
@@ -2955,6 +3004,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   group: OrchestrationV2ThreadShell.fields.group,
   groupSuggestion: OrchestrationV2ThreadShell.fields.groupSuggestion,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
+  lastResultAt: OrchestrationV2ThreadShell.fields.lastResultAt,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
   opens: OrchestrationV2ThreadShell.fields.opens,
   titleRegeneration: OrchestrationV2ThreadShell.fields.titleRegeneration,
@@ -3037,8 +3087,16 @@ export const OrchestrationV2ThreadShellSnapshot = Schema.Struct({
 });
 export type OrchestrationV2ThreadShellSnapshot = typeof OrchestrationV2ThreadShellSnapshot.Type;
 
+/**
+ * Names the server run whose event log a cursor was read from. A database restored from a backup
+ * reuses sequence numbers, so a cursor resumes only with the id it came with. Older servers omit it, and so does a
+ * `synchronized` marker when the client sent the current one.
+ */
+const EventLogId = Schema.optionalKey(Schema.String);
+
 export const OrchestrationV2ShellSnapshot = Schema.Struct({
   ...OrchestrationV2ThreadShellSnapshot.fields,
+  eventLogId: EventLogId,
   projects: Schema.Array(OrchestrationProjectShell),
   olderSettled: Schema.optionalKey(OrchestrationV2OlderSettledThreads),
 });
@@ -3081,6 +3139,7 @@ export const OrchestrationV2ShellStreamItemBase = Schema.Union([
     kind: Schema.Literal("synchronized"),
     /** Verified replay high-water sequence caught up through before live events. */
     throughSequence: Schema.optionalKey(NonNegativeInt),
+    eventLogId: EventLogId,
   }),
   /**
    * The only item of a resume the server cannot replay when the client asked for
@@ -3130,6 +3189,8 @@ export const OrchestrationV2ShellStreamItemBase = Schema.Union([
     sequence: NonNegativeInt,
     location: Schema.Literals(["active", "archive"]),
     threadId: ThreadId,
+    /** Absent for an archived thread, and from servers that do not tell the two apart. */
+    deleted: Schema.optionalKey(Schema.Literal(true)),
   }),
 ]);
 
@@ -3178,6 +3239,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  lastResultAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtcFromString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -3408,6 +3470,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   activeOrderAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  lastResultAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   titleRegeneration: Schema.optional(
     Schema.NullOr(
@@ -3834,13 +3897,8 @@ export const OrchestrationV2Command = Schema.Union([
     worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     expectedWorktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     expectedBranch: Schema.optional(Schema.NullOr(GitRefName)),
-    /** Queue the next run in the same commit as the workspace change. */
-    continuation: Schema.optional(
-      Schema.Union([
-        Schema.Struct({ messageId: MessageId, text: Schema.String }),
-        Schema.Struct({ messageId: MessageId, resumeRunId: RunId }),
-      ]),
-    ),
+    /** Resume this run's task in the same commit as the workspace change. */
+    continuation: Schema.optional(Schema.Struct({ messageId: MessageId, resumeRunId: RunId })),
     /** Reject unless no message or run has landed on this thread. */
     expectedEmpty: Schema.optional(Schema.Boolean),
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
@@ -4439,6 +4497,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     providerTurnId: ProviderTurnId,
     /** Replaces the Stop's own reason on the result, as Force stop does. */
     reason: Schema.optional(Schema.String),
+    /** Set when only the turn was interrupted: its delegated tasks still work, unlike after Stop. */
+    keepDelegatedTasks: Schema.optional(Schema.Literal(true)),
     subagent: Schema.optional(
       Schema.Struct({
         id: NodeId,
@@ -4573,7 +4633,7 @@ export type OrchestrationV2SubscribeCommandOutputInput =
   typeof OrchestrationV2SubscribeCommandOutputInput.Type;
 
 /** Unpersisted stream for expanded rows: replace resets the bounded tail, append extends it, and running:false ends it.
- * Feed both through @t3tools/shared/terminalOutput appendTerminalOutput to preserve cursor and style escapes. */
+ * Feed both through @t3tools/shared/terminalOutput appendTerminalOutput: an escape or a line redraw can span frames. */
 export const OrchestrationV2CommandOutputFrame = Schema.Struct({
   kind: Schema.Literals(["replace", "append"]),
   text: Schema.String,
@@ -4707,6 +4767,7 @@ export type OrchestrationV2GetThreadProjectionInput =
 
 export const OrchestrationV2SubscribeShellInput = Schema.Struct({
   afterSequence: Schema.optionalKey(NonNegativeInt),
+  eventLogId: EventLogId,
   /**
    * With `afterSequence`, a gap the server cannot replay answers `snapshot-required` instead of
    * a socket snapshot, which clients without transport compression download over gzip HTTP.
@@ -4857,6 +4918,7 @@ export type OrchestrationV2WorktreeThreadIds = typeof OrchestrationV2WorktreeThr
 export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   threadId: ThreadId,
   afterSequence: Schema.optionalKey(NonNegativeInt),
+  eventLogId: EventLogId,
   requestCompletionMarker: Schema.optionalKey(Schema.Boolean),
   acceptBoundedSnapshot: Schema.optionalKey(Schema.Boolean),
   acceptDeferredWork: Schema.optionalKey(Schema.Boolean),
@@ -4878,6 +4940,7 @@ export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2Subscrib
 
 export const OrchestrationV2ThreadDetailSnapshot = Schema.Struct({
   snapshotSequence: NonNegativeInt,
+  eventLogId: EventLogId,
   projection: OrchestrationV2ThreadProjection,
   /** With hasMoreHistory/cursor, this projection is a bounded window, not a complete timeline. */
   historyCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
@@ -4896,6 +4959,7 @@ export type OrchestrationV2ThreadDetailSnapshot = typeof OrchestrationV2ThreadDe
 export const OrchestrationV2ThreadBoundedSnapshot = withRecordIdTable(
   Schema.Struct({
     snapshotSequence: NonNegativeInt,
+    eventLogId: EventLogId,
     projection: OrchestrationV2ThreadProjection,
     historyCursor: Schema.NullOr(TrimmedNonEmptyString),
     hasMoreHistory: Schema.Boolean,
@@ -5028,6 +5092,7 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
   Schema.Union([
     Schema.Struct({
       kind: Schema.Literal("synchronized"),
+      eventLogId: EventLogId,
     }),
     Schema.Struct({
       kind: Schema.Literal("snapshot"),
@@ -5061,6 +5126,8 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<Orch
     commandType: Schema.String,
     message: Schema.String,
     detail: Schema.optional(Schema.String),
+    /** Absent from older servers. */
+    code: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}

@@ -1,9 +1,5 @@
-import {
-  type EnvironmentId,
-  CommandId,
-  type ThreadGroupSuggestionId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { type EnvironmentId, CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type ThreadGroupSuggestionId } from "@t3tools/contracts/threadGroupSuggestions";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useMessages, msg } from "gt-react";

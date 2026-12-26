@@ -2,7 +2,7 @@ import {
   isListedThreadLineage,
   type OrchestrationV2AppThread,
   type OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 /** A run that has been started and has not settled yet; the guard test ties it to the original. */

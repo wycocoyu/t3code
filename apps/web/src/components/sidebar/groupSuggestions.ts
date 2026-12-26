@@ -1,4 +1,4 @@
-import type { ThreadGroupSuggestion } from "@t3tools/contracts";
+import type { ThreadGroupSuggestion } from "@t3tools/contracts/threadGroupSuggestions";
 
 /**
  * One grouping proposal, written against the single row that should speak for it. A proposal is
