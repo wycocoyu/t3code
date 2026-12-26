@@ -1,7 +1,7 @@
 import { type ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { ProviderInstanceEntry } from "../../providerInstances";
-import { getDisplayModelName, type ModelEsque } from "../chat/providerIconUtils";
+import type { ProviderInstanceEntry } from "~/providerInstances";
+import { getDisplayModelName, type ModelEsque } from "../../chat/providerIconUtils";
 
 /** The picker's first choice: no model of its own, so the pass follows the text generation model. */
 export const FOLLOW_TEXT_GENERATION_VALUE = "follow";
@@ -13,7 +13,7 @@ export interface GroupSuggestionModelOption {
   readonly label: string;
 }
 
-export function groupSuggestionModelValue(instanceId: ProviderInstanceId, model: string): string {
+function groupSuggestionModelValue(instanceId: ProviderInstanceId, model: string): string {
   return `${instanceId}${INSTANCE_MODEL_SEPARATOR}${model}`;
 }
 

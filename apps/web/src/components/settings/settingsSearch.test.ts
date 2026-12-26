@@ -5,6 +5,7 @@ import {
   filterAvailableSettingsSearchItems,
   getSettingsSearchTargetScope,
   isSettingsSearchScopeAvailable,
+  movedSettingsPath,
   searchSettings,
   SETTINGS_NAV_LABELS,
   SETTINGS_SECTION_LABELS,
@@ -108,10 +109,20 @@ describe("searchSettings", () => {
     ).toEqual(["network-access", "connections-environment"]);
   });
 
-  it("finds the thread title date prefix under Labs", () => {
+  it("keeps old links to enhancements working without redirecting upstream settings", () => {
+    expect(movedSettingsPath("/settings/labs", "live-thread-titles")).toBe(
+      "/settings/enhancements",
+    );
+    expect(movedSettingsPath("/settings/appearance", "provider-marks")).toBe(
+      "/settings/enhancements",
+    );
+    expect(movedSettingsPath("/settings/labs", "thread-groups")).toBeNull();
+  });
+
+  it("finds the thread title date prefix under Enhancements", () => {
     expect(searchSettings("thread title dates")[0]).toMatchObject({
       id: "thread-title-prefix",
-      to: "/settings/labs",
+      to: "/settings/enhancements",
       scope: "environment-defaults",
     });
     expect(searchSettings("mmdd").map((item) => item.id)).toContain("thread-title-prefix");
@@ -120,14 +131,14 @@ describe("searchSettings", () => {
     );
   });
 
-  it("finds the thread grouping suggestion rows under Labs", () => {
+  it("finds the thread grouping suggestion rows under Enhancements", () => {
     for (const [query, id] of [
       ["thread grouping suggestions", "thread-group-suggestions"],
       ["grouping suggestion model", "thread-group-suggestion-model"],
     ] as const) {
       expect(searchSettings(query)[0]).toMatchObject({
         id,
-        to: "/settings/labs",
+        to: "/settings/enhancements",
         scope: "environment-defaults",
       });
     }
